@@ -1,78 +1,91 @@
 # ChartSpec
 
-**Clinician-Certified Semantic Ontology, Provenance Workspace & Deterministic 3-Arm Benchmark for Clinical Text-to-SQL on NVIDIA Auto Ontology**
+**Clinician-Certified Semantic Ontology, HL7 SQL-on-FHIR v2.0 Compiler, PHI Governance & 3-Pane Provenance Platform for Clinical Text-to-SQL on NVIDIA Auto Ontology**
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Benchmark: 75 Clinical SQL Tasks](https://img.shields.io/badge/Eval-71%2F75_(94.67%25)_%7C_0%25_Broken-059669)](eval/results/silent_error_report.md)
+[![FHIR Parity: HL7 SQL-on-FHIR v2.0](https://img.shields.io/badge/SQL--on--FHIR_v2.0-33%2C207_Rows_(0_Diff)-7c3aed)](data/view_definitions_sof_v2/)
 [![Clinical Data: MIMIC-IV v2.2 + FHIR R4 v2.1.0](https://img.shields.io/badge/Data-MIMIC--IV_Demo_%2B_FHIR_R4_(ODbL--1.0)-0284c7)](ontology/clinical_pack.spec.yaml)
 
-ChartSpec is an open-source clinical analytics and verification layer built on [NVIDIA Auto Ontology](https://github.com/NVIDIA/auto-ontology) and evaluated deterministically with [NVIDIA Auto Ontology Eval](https://github.com/NVIDIA/auto-ontology-eval) (`NeMo Gym`). It grounds LLM Text-to-SQL agents over multi-schema hospital EHR and HL7 FHIR R4 data (`mimiciv_hosp`, `mimiciv_icu`, and `fhir_r4` inside PostgreSQL 17), pairs every cohort answer with an interactive **3-Pane Clinical Verification Workspace** and **SHA-256 Attestation Receipt**, and enforces **AST-level schema-drift guardrails** in CI.
+ChartSpec is a production-ready open-source clinical analytics, semantic governance, and verification platform built on [NVIDIA Auto Ontology](https://github.com/NVIDIA/auto-ontology) and evaluated deterministically with [NVIDIA Auto Ontology Eval](https://github.com/NVIDIA/auto-ontology-eval) (`NeMo Gym`). It grounds LLM Text-to-SQL agents over multi-schema hospital EHR and HL7 FHIR R4 data (`mimiciv_hosp`, `mimiciv_icu`, and `fhir_r4` inside PostgreSQL 17), enforces **Semantic Zones**, **pgvector PII withholding**, and **`chartspec_readonly`** isolation, compiles **HL7 SQL-on-FHIR v2.0** `ViewDefinition`s directly to native PostgreSQL 17 `JSONB` views, pairs every cohort answer with an interactive **3-Pane Clinical Verification Workspace** and **SHA-256 Attestation Receipt**, and blocks silent clinical regressions via **SQLGlot AST + Live Data Contracts** in CI.
+
+- **Deep Architecture Reference:** [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+- **Clinical SQL & Sepsis-3 / KDIGO / NEE Methodology:** [docs/CLINICAL_METHODOLOGY.md](docs/CLINICAL_METHODOLOGY.md)
+- **Contributing & Modular Pack Guide:** [CONTRIBUTING.md](CONTRIBUTING.md) • **Security & PHI Policy:** [SECURITY.md](SECURITY.md)
 
 ---
 
 ## The Problem: Why Clinical Text-to-SQL Fails Silently
 
-In hospital and ICU databases, the most dangerous LLM SQL bugs **do not raise PostgreSQL syntax or runtime errors**. They execute cleanly in milliseconds and return plausible-looking cohort counts, fluid balances, and mortality rates that silently invert clinical conclusions.
+In hospital and ICU databases, the most dangerous LLM SQL bugs **do not raise PostgreSQL syntax or runtime errors**. They execute cleanly in milliseconds and return plausible-looking cohort counts, fluid balances, organ failure scores, and mortality rates that silently invert clinical conclusions.
 
-Across open-access **MIMIC-IV Clinical Database Demo v2.2** (`100` patients, `275` hospital admissions, `140` ICU stays) reconciled `100%` with **MIMIC-IV on FHIR Demo v2.1.0** (`222` ED visits, `7,560` LOINC vital signs, `20,404` ICU medication administrations), frontier LLMs repeatedly hit four structural traps:
+Across open-access **MIMIC-IV Clinical Database Demo v2.2** (`100` patients, `275` hospital admissions, `140` ICU stays) reconciled `100%` with **MIMIC-IV on FHIR Demo v2.1.0** (`222` ED visits, `7,560` LOINC vital signs, `20,404` ICU medication administrations — `33,207` SQL-on-FHIR v2.0 primary profile rows / `33,752` total materialized `fhir_r4` rows including `545` `MimicConditionED` diagnoses), frontier LLMs repeatedly hit five structural traps:
 
-1. **Mixed Clinical Units & Case-Sensitive Unit Filters:**
+1. **Mixed Clinical Units, Case-Sensitive Unit Filters & Bedside Monitor Artifacts:**
    - `mimiciv_icu.inputevents.amountuom` mixes **9 distinct units** across `20,404` rows (`10,676` `'ml'`, `4,907` `'mg'`, `1,868` `'dose'`, `1,120` `'units'`, `822` `'mcg'`, `433` `'grams'`, `412` `'mEq'`, `105` `'mEq.'`, `61` `'mmol'`). Summing `amount` without `LOWER(amountuom) = 'ml'` adds milligrams of medication to milliliters of fluid; filtering `amountuom = 'mL'` case-sensitively zeroes out every lowercase `'ml'` infusion row and flips net resuscitation balance negative (`Q53`).
-   - Vasopressin (`itemid = 222315`) is charted in `'units/hour'` while catecholamines (`Norepinephrine`, `Epinephrine`, `Phenylephrine`, `Dopamine`) use `'mcg/kg/min'`, and `outputevents` mixes urinary catheters with chest/surgical drains, gastric suction, and instilled GU irrigant (`227488`).
+   - Vasopressin (`itemid = 222315`) is charted in `'units/hour'` while catecholamines (`Norepinephrine`, `Epinephrine`, `Phenylephrine`, `Dopamine`) use `'mcg/kg/min'`, `FiO2` (`223835`) mixes percentages (`21..100`) with zero artifacts, arterial `MAP` (`220052`) contains line-flush spikes (`-23..801 mmHg`), and `outputevents` mixes urinary catheters with chest/surgical drains and instilled GU irrigant (`227488`).
 2. **Missing Encounter Keys on Outpatient Baselines & Causal Clinical Windows:**
-   - Pre-admission outpatient and ED labs in `mimiciv_hosp.labevents` (`107,727` rows) carry `hadm_id IS NULL`. Joining `icustays` to `labevents` on `hadm_id` instead of `subject_id` across `[intime - 7 days, outtime]` silently drops 7-day baseline serum creatinine (`itemid = 50912`) measurements and undercounts KDIGO Acute Kidney Injury (`Q55`).
-3. **Multi-Episode & Susceptibility-Row Grain Fan-Out:**
+   - Pre-admission outpatient and ED labs in `mimiciv_hosp.labevents` (`107,727` rows) carry `hadm_id IS NULL`. Joining `icustays` to `labevents` on `hadm_id` instead of `subject_id` across `[intime - 7 days, outtime]` silently drops 7-day baseline serum creatinine (`itemid = 50912`) measurements and undercounts KDIGO Acute Kidney Injury by up to `18.8%` (`Q55`).
+3. **Administrative Billing Codes Missing Bedside Physiological Syndromes:**
+   - Querying `mimiciv_hosp.diagnoses_icd` for sepsis ICD-9/ICD-10 billing codes identifies only **`26` ICU stays (`18.6%`)**, whereas physiological **Sepsis-3 criteria** (`Seymour et al., JAMA 2016` `[-24h, +72h]` antibiotic-culture pairing + first-24h 6-organ `SOFA >= 2`) identifies **`83` ICU stays (`59.3%`)** — leaving **`59` physiological Sepsis-3 ICU stays (`71.1%`) invisible to ICD-only queries**.
+4. **Multi-Episode & Susceptibility-Row Grain Fan-Out:**
    - `48` patients have multiple hospital admissions, `26` have multiple ICU stays, and `9` admissions contain multiple ICU stays. Joining `inputevents` directly to `outputevents` or `diagnoses_icd` without stay-grain pre-aggregation causes M:N Cartesian explosion (inflating top 24-hour fluid balance from `+10,283.19 mL` to `+275,478.14 mL`), while `COUNT(*)` on `mimiciv_hosp.microbiologyevents` counts per-antibiotic susceptibility rows rather than distinct `(micro_specimen_id, isolate_num)` organism isolates (`Q8`).
-4. **Disconnected EHR Relational Tables vs. Multi-Visit FHIR R4 Encounters:**
+5. **Disconnected EHR Relational Tables vs. Multi-Visit FHIR R4 Encounters:**
    - Linking ED triage vitals (`fhir_r4.fhir_observation_vitals_ed`, where Blood Pressure FHIR panels `85354-9` must be exploded into systolic `8480-6` and diastolic `8462-4` components) to ICU outcomes requires a 3-hop cross-schema bridge (`fhir_observation_vitals_ed -> fhir_encounter_ed -> fhir_encounter -> mimiciv_icu.icustays`). When a hospital admission links to multiple ED encounters (`hadm_id = 29079034` / `stay_id = 39553978`), unguarded joins duplicate ICU stays across cohorts (`Q65`, `Q73`).
 
-> **Why auto-generated semantic layers alone are not enough:** In our 3-arm benchmark below, **Stock Auto-Compilation (`Arm 1`) regressed `-4.0 pts` on `hard` clinical questions (`88.0% -> 84.0%`)** and introduced a **10x vasopressor Norepinephrine-Equivalent (NEE) dose error (`Q26`)**. Statistical schema profiling discovers join keys, but cannot infer pharmacological potency weights (`0.1x` Phenylephrine, `0.01x` Dopamine, `(rate / 60.0) * 2.5` Vasopressin) or KDIGO rolling baseline definitions without clinician certification.
+> **Why auto-generated semantic layers alone are not enough:** In our 3-arm benchmark below, **Stock Auto-Compilation (`Arm 1`) regressed `-4.0 pts` on `hard` clinical questions (`88.0% -> 84.0%`)** and introduced a **10x vasopressor Norepinephrine-Equivalent (NEE) dose error (`Q26`)**. Statistical schema profiling discovers join keys, but cannot infer pharmacological potency weights (`0.1x` Phenylephrine, `0.01x` Dopamine, `(rate / 60.0) * 2.5` Vasopressin), Sepsis-3 6-organ SOFA thresholds, or KDIGO rolling baseline rules without clinician certification.
 
 ---
 
-## How ChartSpec Solves It
+## System Architecture
 
 ```mermaid
 flowchart LR
-  subgraph db["Single Source Postgres 17: chartspec_clinical (100% Patient Overlap)"]
+  subgraph db["PostgreSQL 17: chartspec_clinical (100% Patient Overlap)"]
     hosp["mimiciv_hosp\n(MIMIC-IV Demo v2.2)"]
     icu["mimiciv_icu\n(MIMIC-IV Demo v2.2)"]
-    fhir["fhir_r4\n(MIMIC-IV FHIR v2.1.0 + ED)"]
+    fhir["fhir_r4\n(SQL-on-FHIR v2.0: 33,207 Rows\nMaterialized: 33,752 Rows)"]
+    ro["chartspec_readonly\n(SELECT-Only PG Role)"]
   end
 
   subgraph mgw["Model Gateway v2 (:4000)"]
-    chat["OpenAI / Claude Sonnet 5.5\n(Incremental SSE + Prompt Cache)"]
+    chat["OpenAI / Claude / Gemini\n(Incremental SSE + Prompt Cache)"]
     emb["OpenAI 2048-d Embed\n+ SHA-256 LRU Cache"]
     rrk["Cosine Rerank Shim\n(/v1/rerank + /v1/ranking)"]
   end
 
-  subgraph ao["NVIDIA Auto Ontology + Certified Clinical Pack"]
-    pg[("Catalog + pgvector\nhalfvec(2048)")]
-    ing["Ingestion & Compilation (:3002)"]
-    be["Text-to-SQL Agent (:3001)"]
-    gw["Next.js API Gateway (:3000)"]
+  subgraph ao["NVIDIA Auto Ontology + Certified Packs & Governance"]
+    pg[("Catalog + pgvector\nhalfvec(2048) + PII Withheld")]
+    ing["Ingestion & Compiler (:3002)"]
+    be["Text-to-SQL & Zones API (:3001)"]
+    gw["Next.js Auth Gateway (:3000)"]
     mcp["auto-ontology-mcp (:3003)"]
   end
 
-  subgraph ui["Verification & Governance"]
-    ws["3-Pane Clinical Workspace (:3010)\n(SVG Lineage + SHA-256 Receipt)"]
-    ci["SQLGlot AST Drift Guardrail\n(GitHub Actions CI)"]
+  subgraph ui["Verification, CLI & CI Contracts"]
+    cli["Unified chartspec CLI\n(8 Subcommands)"]
+    ws["3-Pane Clinical Workspace (:3010)\n(Zones + SVG Lineage + v2 Receipt)"]
+    ci["SQLGlot AST + Live Data Contracts\n(GitHub Actions CI)"]
   end
 
   hosp & icu & fhir --> ing --> pg
-  hosp & icu & fhir <--> be
-  ing & be <--> mgw
+  hosp & icu & fhir <--> ro <--> be
+  ing & be <--> chat & emb
+  emb <--> rrk
   pg <--> be <--> gw
   gw <--> mcp
   gw <--> ws
-  hosp & icu & fhir -.-> ci
+  cli --> gw & ci
+  ws -.->|"verify-receipt --reexecute"| ro
 ```
 
-1. **Clinician-Certified Clinical Ontology Pack** ([ontology/clinical_pack.spec.yaml](ontology/clinical_pack.spec.yaml), [chartspec/ontology/pack.py](chartspec/ontology/pack.py)): Codifies **22 certified Terms**, **207 certified ColumnAttributes**, **8 cross-schema Semantic FKs**, **11 grain-enforced SQL Attributes & CustomAnalyses** (live-verified via `COUNT(*) == COUNT(DISTINCT grain_key)`), and **3 negative out-of-scope probes** (DICOM MRI, BRCA1 genomics, Medicare dollar billing). Provisioned idempotently over REST ([scripts/apply_clinical_ontology.py](scripts/apply_clinical_ontology.py)) and exported to Native & Apache Ossie bundles ([scripts/export_ontology_artifacts.py](scripts/export_ontology_artifacts.py)).
-2. **OpenAI + Claude Model Gateway v2** ([services/model_gateway/app.py](services/model_gateway/app.py)): Translates OpenAI chat/tool requests to native Anthropic `/v1/messages` (`aws/anthropic/claude-sonnet-5-5` at `effort="medium"`) with **true incremental SSE streaming** and **3-breakpoint ephemeral prompt caching**, enforces `dimensions=2048` on `text-embedding-3-large` to match Auto Ontology's `halfvec(2048)` pgvector store, and accelerates `/v1/rerank` + NIM `/v1/ranking` via a shared SHA-256 `EmbeddingLRUCache`.
-3. **3-Pane Clinical Verification Workspace** ([web/](web/)): Renders outcome-stratified cohort charts and scope-refusal guardrails alongside an interactive **SVG Semantic Join Path Diagram**, a **Certified SQL vs. Naive Control Bug** comparator, dynamic live-query SQL lineage ([web/src/lib/sqlLineage.ts](web/src/lib/sqlLineage.ts)), and downloadable **SHA-256 Attestation Receipts**.
-4. **Declarative FHIR R4 Flattening Bridge & Read-Only MCP** ([chartspec/fhir_bridge/view_runner.py](chartspec/fhir_bridge/view_runner.py), [data/view_definitions/](data/view_definitions/), [scripts/run_mcp.sh](scripts/run_mcp.sh), [mcp.json](mcp.json)): Flattens FHIR R4 NDJSON bundles (exploding multi-component vital sign panels) into typed `fhir_r4` tables + starter Apache Ossie YAML, and exposes the certified semantic layer over MCP (`auto-ontology-mcp`).
-5. **SQLGlot AST Schema-Drift CI Guardrail** ([chartspec/drift/detector.py](chartspec/drift/detector.py), [scripts/check_ontology_drift.py](scripts/check_ontology_drift.py), [.github/workflows/ontology-guardrail.yml](.github/workflows/ontology-guardrail.yml)): Qualifies single-table and multi-CTE column lineage across all 11 certified SQL attributes and all 75 benchmark gold queries, blocking breaking DDL changes alongside offline unit tests and Next.js production builds on every PR.
+### Core Platform Capabilities
+
+1. **Clinician-Certified Base & Modular Clinical Ontology Packs** ([ontology/clinical_pack.spec.yaml](ontology/clinical_pack.spec.yaml), [ontology/packs/sepsis3_sofa.spec.yaml](ontology/packs/sepsis3_sofa.spec.yaml), [chartspec/ontology/pack.py](chartspec/ontology/pack.py)): Codifies **22 certified Terms**, **207 certified ColumnAttributes**, **8 cross-schema Semantic FKs**, **14 grain-enforced SQL Attributes & CustomAnalyses** (`11` core ICU/FHIR metrics + `3` modular Sepsis-3 / 6-organ SOFA metrics, live-verified via `COUNT(*) == COUNT(DISTINCT grain_key)`), and **3 negative out-of-scope probes** (DICOM MRI, BRCA1 genomics, Medicare dollar billing).
+2. **Enterprise Semantic Governance, PII Vector Withholding & `chartspec_readonly`** ([ontology/governance.spec.yaml](ontology/governance.spec.yaml), [chartspec/governance/zones_and_pii.py](chartspec/governance/zones_and_pii.py), [chartspec/governance/attestation.py](chartspec/governance/attestation.py)): Enforces **3 Semantic Zones** (`ICU Clinical Core`, `FHIR R4 Interoperability`, `Hospital Administrative & Billing`), attaches Auto Ontology's system-protected `PII` tag and 3 auto-tagging rules to scrub `sample_values` and `pgvector` embeddings on sensitive temporal columns (`dod`, `deathtime`, `birth_date`), enforces `SELECT`-only database execution via `chartspec_readonly`, and verifies tamper-evident SHA-256 receipts (`chartspec verify-receipt --reexecute`).
+3. **Official HL7 SQL-on-FHIR v2.0 PostgreSQL 17 `JSONB` Compiler** ([chartspec/fhir_bridge/sof_v2.py](chartspec/fhir_bridge/sof_v2.py), [data/view_definitions_sof_v2/](data/view_definitions_sof_v2/)): Validates official HL7 `ViewDefinition` resources (`forEach`, `forEachOrNull`, `constant`, `where`, `unionAll`) and compiles them into native PostgreSQL 17 `JSONB` SQL views with **zero symmetric set differences (`0` diff across all `33,207` flattened rows)** against materialized `fhir_r4` tables.
+4. **OpenAI + Claude + Optional Gemini Model Gateway v2** ([services/model_gateway/app.py](services/model_gateway/app.py)): Translates OpenAI chat/tool requests to native Anthropic `/v1/messages` (`aws/anthropic/claude-sonnet-5-5` at `effort="medium"`) with **incremental SSE streaming** and **3-breakpoint ephemeral prompt caching**, supports optional Google Gemini native `v1beta` tool/SSE translation, enforces `dimensions=2048` on `text-embedding-3-large` to match `halfvec(2048)`, and accelerates `/v1/rerank` + NIM `/v1/ranking` via an in-memory SHA-256 `EmbeddingLRUCache`.
+5. **Declarative SQLGlot AST & Live PostgreSQL Data Contracts** ([ontology/clinical_contracts.yaml](ontology/clinical_contracts.yaml), [chartspec/drift/contracts.py](chartspec/drift/contracts.py), [chartspec/drift/detector.py](chartspec/drift/detector.py)): Enforces `38`-table DDL lineage across all certified attributes and `75` benchmark gold queries plus **14 static clinical AST contracts**, **14 live physiological & grain bounds**, and **3 live relational invariants** on every change.
 
 ---
 
@@ -80,13 +93,13 @@ flowchart LR
 
 All **75 benchmark questions** (`20 simple`, `30 moderate`, `25 hard`; `15` per silent clinical error category in [eval/datasets/mimic_icu_clinical/](eval/datasets/mimic_icu_clinical/)) execute live against `chartspec_clinical` (`75/75` gold SQL queries passing, max runtime `59.13 ms`) and are scored deterministically via `NeMo Gym` exact execution-match (`pass@1`, `--eval-workers 3`, **`0.0%` broken runs across all three arms**).
 
-- **Models evaluated:** `aws/anthropic/claude-sonnet-5-5` (`claude-sonnet-5-5`, `medium` reasoning effort) for both reasoning & non-reasoning chat, OpenAI `text-embedding-3-large` (`2048` dimensions), and local cosine rerank (`cosine-embed-2048`) via `services/model_gateway/app.py`.
+- **Models evaluated:** `aws/anthropic/claude-sonnet-5-5` (`claude-sonnet-5-5`, `medium` reasoning effort) for both reasoning & non-reasoning chat, OpenAI `text-embedding-3-large` (`2048` dimensions), and local cosine rerank (`cosine-embed-2048`) via [services/model_gateway/app.py](services/model_gateway/app.py).
 
 | Arm | Grounding Source | Overall (`n=75`) | Simple (`20`) | Moderate (`30`) | Hard (`25`) | Broken-Run % |
 |---|---|---:|---:|---:|---:|---:|
 | **Arm 0:** `schema_only_sql` (Control) | Frozen raw PostgreSQL DDL (`frozen_control_schema.sql`) | `68/75` (`90.67%`) | `19/20` (`95.0%`) | `27/30` (`90.0%`) | `22/25` (`88.0%`) | `0.0%` |
 | **Arm 1:** `auto_ontology_sql` (Stock) | Uncertified Auto Ontology compilation (`38` tables, `79` auto FKs) | `69/75` (`92.00%`) | `19/20` (`95.0%`) | `29/30` (`96.7%`) | `21/25` (`84.0%`) | `0.0%` |
-| **Arm 2:** `auto_ontology_sql` (Certified v2) | **ChartSpec Certified Clinical Pack** (`22` Terms, `207` cols, `11` SQL attrs) | **`71/75` (`94.67%`)** | **`20/20` (`100.0%`)** | **`29/30` (`96.7%`)** | **`22/25` (`88.0%`)** | **`0.0%`** |
+| **Arm 2:** `auto_ontology_sql` (Certified v2) | **ChartSpec Certified Clinical Pack** (`22` Terms, `207` cols, `11` base SQL attrs) | **`71/75` (`94.67%`)** | **`20/20` (`100.0%`)** | **`29/30` (`96.7%`)** | **`22/25` (`88.0%`)** | **`0.0%`** |
 
 ### Accuracy Across the 5 Silent Clinical Error Categories (15 Questions Each)
 
@@ -239,40 +252,70 @@ GROUP BY stay_id ORDER BY 2 DESC, 1 LIMIT 5;
 
 ## Interactive 3-Pane Clinical Verification Workspace
 
-Instead of asking clinicians or data engineers to trust a bare chat box, the [Next.js 15 Verification Workspace](web/) renders **Cohort Result & Outcome-Stratified Chart**, **SVG Semantic Join Path & SQL Comparator**, and **Certified Clinical Provenance & SHA-256 Attestation** side-by-side:
+Instead of asking clinicians or data engineers to trust a bare chat box, the [Next.js 15 Verification Workspace](web/) renders **Cohort Result & Outcome-Stratified Chart**, **SVG Semantic Join Path & SQL Comparator**, and **Semantic Governance, PHI Policy & SHA-256 Attestation** side-by-side across **7 live-verified clinical presets** and custom live queries:
 
 ![ChartSpec 3-Pane Clinical Verification Workspace](docs/assets/chartspec-workspace.png)
 
-- **Dual Header Provenance Badges:** Explicitly distinguishes cached `Verified Preset Fixture` sessions from `Live Query Execution` sessions alongside authenticated `Live Auto Ontology (:3000)` health.
-- **Pane 1 — Outcome-Stratified Cohort Chart & Scope Guardrails** ([CohortResultPane.tsx](web/src/components/CohortResultPane.tsx)): Automatically excludes identifier columns (`stay_id`, `subject_id`, `hadm_id`) from bar heights, colors cohort bars by clinical outcomes (`died_28d` mortality legend & row badges), renders KPI summary tiles for single-row aggregates, and surfaces **Ontology Scope Guardrail / Refusal** explanations when out-of-scope questions (e.g., brain MRI DICOM or genomic variants) return zero SQL rows.
-- **Pane 2 — Interactive SVG Join Path Diagram & Naive Bug Toggle** ([SqlJoinGraphPane.tsx](web/src/components/SqlJoinGraphPane.tsx)): Draws directed, schema-colored table lineage (`mimiciv_hosp`, `mimiciv_icu`, `fhir_r4`) with `Cross-Schema` and `FHIR Bridge` badges; clicking any table node highlights its incident join edges and matching SQL lines; includes an interactive **`Certified SQL` vs. `Naive Control Bug`** toggle across all 6 verified presets.
-- **Pane 3 — Dynamic Live SQL Lineage & SHA-256 Attestation** ([ProvenancePane.tsx](web/src/components/ProvenancePane.tsx), [sqlLineage.ts](web/src/lib/sqlLineage.ts)): Live custom queries dynamically parse executed PostgreSQL CTEs and joins against `/api/ontology` so live sessions never carry over stale preset metadata, and export a cryptographic `chartspec-attestation-*.json` receipt binding `ontology_sha256`, `sql_sha256`, `result_sha256`, `join_graph`, and `definitions_used`.
+- **Pane 1 — Outcome-Stratified Cohort Chart & Scope Guardrails** ([CohortResultPane.tsx](web/src/components/CohortResultPane.tsx)): Excludes identifier columns (`stay_id`, `subject_id`, `hadm_id`) from bar heights, colors cohort bars by clinical outcomes (`died_28d` mortality legend & row badges), renders KPI tiles for single-row aggregates, and surfaces **Ontology Scope Guardrail / Refusal** explanations when out-of-scope queries return zero SQL rows.
+- **Pane 2 — Interactive SVG Join Path Diagram & Naive Bug Toggle** ([SqlJoinGraphPane.tsx](web/src/components/SqlJoinGraphPane.tsx)): Draws directed, schema-colored table lineage (`mimiciv_hosp`, `mimiciv_icu`, `fhir_r4`) with `Cross-Schema` and `FHIR Bridge` badges; clicking any table node highlights its incident join edges and matching SQL lines; includes an interactive **`Certified SQL` vs. `Naive Control Bug`** toggle across all 7 verified presets.
+- **Pane 3 — Semantic Zones, PHI Governance & Auditable `v2` Attestation** ([ProvenancePane.tsx](web/src/components/ProvenancePane.tsx), [sqlLineage.ts](web/src/lib/sqlLineage.ts)): Syncs live **Semantic Zones** (`ICU Clinical Core`, `FHIR R4 Interoperability`, `Hospital Administrative & Billing`), **PHI Withholding Policy** (`3 PII rules active`), and **`chartspec_readonly`** enforcement from `/api/ontology`, traces dynamic PostgreSQL CTE lineage on live queries, exports signed `chartspec-attestation-v2` JSON receipts, and provides a one-click copyable `uv run chartspec verify-receipt <file> --reexecute` verification command.
 
 ---
 
-## Clinical Scope & Standards Notes
+## Enterprise Semantic Governance, PHI Protection & Receipt Verification
 
-- **Administrative ICD-Coded Sepsis vs. Physiological Sepsis-3:** `sepsis_icu_cohort_flag` and UI Preset #1 explicitly label **ICD-Coded Sepsis** (`diagnoses_icd` + `d_icd_diagnoses` discharge codes alongside IV antibiotics and blood/fluid cultures) to distinguish administrative billing cohorts from physiological Sepsis-3 criteria (suspected infection onset window + acute `ΔSOFA >= 2`).
-- **True Urinary Output vs. Total Fluid Output:** `first_24h_weight_normalized_urine_output_ml_kg_hr` filters `mimiciv_icu.outputevents` strictly to the 12 canonical MIT-LCP urinary `itemid`s (subtracting instilled GU irrigant `227488` and using `LEFT JOIN` + `COALESCE(..., 0)` so anuric stays are retained), whereas `first_24h_net_fluid_balance_ml` sums all mL fluid outputs against mL fluid inputs.
-- **Declarative FHIR Flattening DSL:** [data/view_definitions/](data/view_definitions/) uses a lightweight declarative JSON flattening schema (`explode_path`, `fallback_path`, `ref_id`) inspired by SQL-on-FHIR to flatten `MimicPatient`, `MimicEncounter*`, `MimicCondition*`, `MimicObservationVitalSignsED`, and `MimicMedicationAdministrationICU` NDJSON archives deterministically into PostgreSQL DDL ([data/ddl/fhir_r4.sql](data/ddl/fhir_r4.sql)) and starter Apache Ossie YAML.
+Configured declaratively in [ontology/governance.spec.yaml](ontology/governance.spec.yaml) and applied idempotently via `uv run chartspec governance --ensure-readonly-role`:
 
-## Portable Ontology Artifacts
-
-- **Live Native Auto Ontology Export:** [ontology/exports/clinical-ontology.native.yaml](ontology/exports/clinical-ontology.native.yaml)
-- **Live Apache Ossie ZIP Export:** [ontology/exports/clinical-ontology.ossie.zip](ontology/exports/clinical-ontology.ossie.zip) (`semantic_model.yaml`, `ontology.yaml`, `mapping.yaml`)
-- **Starter FHIR R4 Apache Ossie YAML:** [ontology/exports/fhir_r4.starter.ossie.yaml](ontology/exports/fhir_r4.starter.ossie.yaml)
-- **SHA-256 Provenance Receipt:** [ontology/provenance_receipt.json](ontology/provenance_receipt.json)
+1. **Semantic Zones (`/api/zones`):** Scopes the 38-table clinical catalog into `ICU Clinical Core` (`#0ea5e9`), `FHIR R4 Interoperability` (`#8b5cf6`), and `Hospital Administrative & Billing` (`#f97316`), supporting instant zone activation or isolation (`--disable-zone` / `--enable-zone`).
+2. **Automated PII Sample & `pgvector` Redaction (`/api/tags` & `/api/rules`):** Attaches Auto Ontology's system-protected `PII` and `PHI-Quasi-Identifier` tags (plus 3 automated column rules for `birth_date`, `death`, and `anchor_year`) to `mimiciv_hosp.patients.dod`, `mimiciv_hosp.admissions.deathtime`, and `fhir_r4.fhir_patient.birth_date` — triggering `withhold_pii_column_values()` to null `sample_values` and scrub sample-value embeddings from `pgvector`.
+3. **Least-Privilege `chartspec_readonly` PostgreSQL Role:** Enforces `SELECT`-only access across `mimiciv_hosp`, `mimiciv_icu`, and `fhir_r4` with `ALTER ROLE chartspec_readonly SET default_transaction_read_only = on` ([data/ddl/00_create_clinical_db.sql](data/ddl/00_create_clinical_db.sql)).
+4. **Offline & Live Attestation Verification (`chartspec verify-receipt`):** Validates `sql_sha256`, `result_sha256`, `ontology_sha256` (against [ontology/provenance_receipt.json](ontology/provenance_receipt.json)), SQLGlot read-only & unapproved-PHI column projection safety, and optional live read-only PostgreSQL re-execution (`--reexecute`).
 
 ---
 
-## Quickstart (No PhysioNet Credentials Required)
+## HL7 SQL-on-FHIR v2.0 `JSONB` Compiler & Modular Clinical Packs
 
-**Prerequisites:** Docker Compose, Python `3.12` or `3.13` with [`uv`](https://docs.astral.sh/uv/), Node.js `22+` (optional for local UI dev), and both `OPENAI_API_KEY` (2048-d embeddings + rerank) and `ANTHROPIC_API_KEY` (`claude-sonnet-5-5` chat).
+### Official HL7 SQL-on-FHIR v2.0 PostgreSQL 17 Transpiler
+[chartspec/fhir_bridge/sof_v2.py](chartspec/fhir_bridge/sof_v2.py) compiles all 7 official HL7 SQL-on-FHIR v2.0 `ViewDefinition` specs in [data/view_definitions_sof_v2/](data/view_definitions_sof_v2/) (`fhir_patient`, `fhir_encounter`, `fhir_encounter_ed`, `fhir_encounter_icu`, `fhir_condition`, `fhir_observation_vitals_ed` with `forEachOrNull: "component"`, and `fhir_med_admin_icu`) directly into native PostgreSQL 17 `JSONB` views (`VIEW`, `MATERIALIZED VIEW`, or `TEMP VIEW`):
 
-1. **Configure `.env` & clone pinned upstream NVIDIA repos:**
+```bash
+uv run chartspec compile-fhir --view-kind VIEW --out /tmp/fhir_r4_sof_v2_views.sql
+```
+
+Verified live against real `mimic-iv-fhir-demo-2.1.0` NDJSON resources loaded into PostgreSQL 17 `(resource JSONB)` with **0 symmetric set differences (`EXCEPT` both directions `== 0`) across all `33,207` flattened rows**.
+
+### Modular Sepsis-3 & 6-Organ SOFA Pack (`--pack sepsis3_sofa`)
+[ontology/packs/sepsis3_sofa.spec.yaml](ontology/packs/sepsis3_sofa.spec.yaml) layers three `stay_id`-grain certified SQL attributes onto `ICU Stay` (`first_24h_sofa_score_breakdown`, `sepsis3_suspected_infection_onset`, `sepsis3_physiological_vs_icd_cohort`) implementing `Singer & Seymour et al. (JAMA 2016)`:
+- Uncovers **`83` physiological Sepsis-3 ICU stays** (`mean_sofa_24h`: `9.30`) vs **`26` administrative ICD-coded sepsis stays**: **`24` concordant** (`92.3%` sensitivity against ICD sepsis, `33.3%` 28-day mortality), **`59` under-coded physiological Sepsis-3 stays** missed by ICD billing codes (`mean_sofa_24h`: `8.95`, `15.3%` 28-day mortality), `2` ICD-only stays, and `55` non-sepsis stays.
+- Full organ-by-organ SOFA, KDIGO 2012, NEE vasopressor, and MIT-LCP urine output methodology: [docs/CLINICAL_METHODOLOGY.md](docs/CLINICAL_METHODOLOGY.md).
+
+---
+
+## Unified `chartspec` CLI Reference
+
+Installed automatically via `uv sync` ([pyproject.toml](pyproject.toml), [chartspec/cli.py](chartspec/cli.py)); every subcommand supports `--json` for CI and automation pipelines:
+
+| Command | Purpose | Example |
+|---|---|---|
+| `chartspec doctor` | Health-check local packs, contracts, clinical Postgres (`chartspec_readonly`), Model Gateway (`:4000`), and Auto Ontology (`:3000`) | `uv run chartspec doctor` |
+| `chartspec seed` | Download & SHA-256-verify open-access MIMIC-IV v2.2 + FHIR v2.1.0 demos and seed PostgreSQL 17 | `uv run chartspec seed --drop` |
+| `chartspec apply` | Provision & certify base + modular `--pack` clinical ontologies over REST (supports `--dry-run` & `--run-probes`) | `uv run chartspec apply --pack sepsis3_sofa --run-probes` |
+| `chartspec governance` | Apply Semantic Zones, PII/PHI `pgvector` withholding tags/rules, and `chartspec_readonly` role | `uv run chartspec governance --ensure-readonly-role` |
+| `chartspec export` | Export live Native YAML ([clinical-ontology.native.yaml](ontology/exports/clinical-ontology.native.yaml)), Apache Ossie ZIP ([clinical-ontology.ossie.zip](ontology/exports/clinical-ontology.ossie.zip)), and [provenance_receipt.json](ontology/provenance_receipt.json) | `uv run chartspec export` |
+| `chartspec drift` | Run SQLGlot 38-table DDL schema-drift guardrail plus declarative AST & live PostgreSQL clinical contracts | `uv run chartspec drift --check-live-db --check-contracts` |
+| `chartspec verify-receipt` | Verify SHA-256 attestation receipts, SQLGlot PHI projection firewall, and live read-only SQL re-execution | `uv run chartspec verify-receipt receipt.json --reexecute` |
+| `chartspec compile-fhir` | Compile HL7 SQL-on-FHIR v2.0 `ViewDefinition` JSONs into native PostgreSQL 17 `JSONB` SQL views | `uv run chartspec compile-fhir` |
+
+---
+
+## 5-Minute Quickstart (No PhysioNet Credentials Required)
+
+**Prerequisites:** Docker Compose, Python `3.12` or `3.13` with [`uv`](https://docs.astral.sh/uv/), Node.js `22+` (for local UI builds), `OPENAI_API_KEY` (`2048`-d embeddings + rerank), and `ANTHROPIC_API_KEY` (`claude-sonnet-5-5` chat; optional `GEMINI_API_KEY` also supported).
+
+1. **Configure `.env`, clone pinned upstream NVIDIA repos, and install the `chartspec` CLI:**
    ```bash
    cp .env.example .env
-   # Edit .env and set your real OPENAI_API_KEY and ANTHROPIC_API_KEY
+   # Edit .env and set your OPENAI_API_KEY and ANTHROPIC_API_KEY
    ./scripts/bootstrap_upstream.sh
    uv sync
    ```
@@ -281,20 +324,22 @@ Instead of asking clinicians or data engineers to trust a bare chat box, the [Ne
 2. **Start Postgres, seed open-access MIMIC-IV + FHIR demos, and launch Auto Ontology + Model Gateway v2:**
    ```bash
    docker compose up -d postgres
-   uv run python scripts/seed_clinical_db.py --drop
+   uv run chartspec seed --drop
    docker compose up -d --build
+   uv run chartspec doctor
    ```
-   *(`seed_clinical_db.py` downloads open-access MIMIC-IV Demo v2.2 & MIMIC-IV FHIR Demo v2.1.0 directly from PhysioNet, verifies `SHA256SUMS.txt`, and asserts `100/100` patient overlap.)*
 
-3. **Enable Semantic Compilation & apply the Certified Clinical Ontology Pack:**
-   - Open `http://localhost:3000`, sign in with the bootstrap admin credentials from `.env` (`admin@chartspec.local` / `chartspec-admin-123`), navigate to **Settings -> Semantic Compilation**, trigger compilation on `chartspec_clinical`, and wait for compilation across the 38 tables to complete.
-   - Provision all 22 certified Terms, 207 ColumnAttributes, and 11 grain-verified SQL Attributes + run the 3 negative behavioral probes:
+3. **Compile Catalog & Apply Certified Clinical Packs + Semantic Governance:**
+   - Open `http://localhost:3000`, sign in with the bootstrap admin credentials from `.env` (`admin@chartspec.local` / `chartspec-admin-123`), navigate to **Settings -> Semantic Compilation**, trigger compilation on `chartspec_clinical`, and wait for compilation across the 38 tables to finish.
+   - Apply the base + Sepsis-3 SOFA packs, Semantic Zones & PII withholding governance, export portable artifacts, and verify all AST + live data contracts:
      ```bash
-     uv run python scripts/apply_clinical_ontology.py --run-probes
-     uv run python scripts/export_ontology_artifacts.py
+     uv run chartspec apply --pack sepsis3_sofa --run-probes
+     uv run chartspec governance --ensure-readonly-role
+     uv run chartspec export
+     uv run chartspec drift --check-live-db --check-contracts
      ```
 
-4. **Launch the 3-Pane Clinical Verification Workspace (`:3010`) or MCP Server (`:3003`):**
+4. **Launch the 3-Pane Clinical Verification Workspace (`:3010`) or Read-Only MCP (`:3003`):**
    ```bash
    # Local Next.js UI on http://localhost:3010 (sources root .env automatically)
    make ui-dev
@@ -303,30 +348,34 @@ Instead of asking clinicians or data engineers to trust a bare chat box, the [Ne
    make ui-docker
 
    # Read-only MCP server on http://localhost:3003/mcp (config in mcp.json)
-   # First tool call in Cursor / Claude Desktop opens browser OAuth login to http://localhost:3000
    ./scripts/run_mcp.sh
    ```
 
 5. **Reproduce the Deterministic 3-Arm Benchmark (`NVIDIA/auto-ontology-eval`):**
    ```bash
-   # Smoke check (10 questions) or full 75-question 3-arm run:
+   # 10-question smoke check or full 75-question 3-arm run:
    ./scripts/run_three_arm_eval.sh --smoke
    ```
-   *(Note: `run_three_arm_eval.sh` first re-ingests & compiles an uncertified catalog to score Stock Arm 1 fairly, then re-applies `apply_clinical_ontology.py` to score Certified Arm 2.)*
 
 ---
 
-## Verification & CI Checks
+## Verification, Contracts & CI Quality Gate
 
-- `uv run pytest -v` — offline unit suite (`model_gateway` v2 caching/SSE/rerank, `fhir_bridge`, `clinical_pack`, `eval` taxonomy, and `drift` AST mutations) plus live-Postgres grain & SQL execution tests (auto-skips live-DB test cleanly when Postgres is offline).
-- `uv run ruff check services/ chartspec/ scripts/ tests/` — Python lint check (`0` errors).
-- `uv run python -m chartspec.eval.verify_gold_sql --no-write` — executes all 75 gold SQL queries against `chartspec_clinical` without dirtying git (`75/75` pass).
-- `uv run python scripts/check_ontology_drift.py --check-live-db` — verifies qualified AST column lineage across all 11 certified SQL attributes and 75 benchmark queries against DDL + live Postgres.
-- `cd web && npm run build` — strict TypeScript + ESLint + Next.js standalone production build.
+Every pull request runs [.github/workflows/ontology-guardrail.yml](.github/workflows/ontology-guardrail.yml) (`ruff`, `chartspec --help`, offline `pytest`, SQLGlot DDL drift + 14 static clinical AST contracts, Next.js production build, and `docker compose` validation):
+
+```bash
+uv run ruff check chartspec/ scripts/ services/ tests/
+uv run pytest -v
+uv run chartspec doctor
+uv run chartspec drift --check-live-db --check-contracts
+cd web && npm run build
+```
 
 ---
 
-## License & Data Attribution
+## Community, Governance & License
 
-- **Code & Ontology Specification:** Licensed under the [Apache License 2.0](LICENSE).
-- **Clinical Demo Datasets:** [MIMIC-IV Clinical Database Demo v2.2](https://physionet.org/content/mimic-iv-demo/2.2/) and [MIMIC-IV Clinical Database Demo on FHIR v2.1.0](https://physionet.org/content/mimic-iv-fhir-demo/2.1.0/) are open-access PhysioNet datasets distributed under the **Open Data Commons Open Database License v1.0 (ODbL-1.0)** (fetched dynamically by `scripts/seed_clinical_db.py`; raw PhysioNet archives are not redistributed in git).
+- **Documentation:** [System Architecture](docs/ARCHITECTURE.md) • [Clinical Methodology](docs/CLINICAL_METHODOLOGY.md)
+- **Open-Source Governance:** [Contributing Guide](CONTRIBUTING.md) • [Security & PHI Policy](SECURITY.md) • [Code of Conduct](CODE_OF_CONDUCT.md)
+- **License:** Code, clinical contracts, and ontology specifications are licensed under the [Apache License 2.0](LICENSE).
+- **Clinical Demo Datasets:** [MIMIC-IV Clinical Database Demo v2.2](https://physionet.org/content/mimic-iv-demo/2.2/) and [MIMIC-IV Clinical Database Demo on FHIR v2.1.0](https://physionet.org/content/mimic-iv-fhir-demo/2.1.0/) are open-access PhysioNet datasets distributed under the **Open Data Commons Open Database License v1.0 (ODbL-1.0)** (fetched dynamically by `uv run chartspec seed`; raw PhysioNet archives are never redistributed in git).

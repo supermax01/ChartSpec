@@ -1,0 +1,183 @@
+version: "1.0.0"
+spec_name: ChartSpec Clinical Governance & PHI Protection Policy
+database_name: chartspec_clinical
+
+readonly_postgres_role:
+  role_name: chartspec_readonly
+  default_transaction_read_only: true
+  schemas:
+    - mimiciv_hosp
+    - mimiciv_icu
+    - fhir_r4
+  allowed_privileges:
+    - CONNECT
+    - USAGE
+    - SELECT
+
+zones:
+  - name: ICU Clinical Core
+    color: "#0ea5e9"
+    enabled: true
+    description: >
+      High-frequency critical care clinical episodes, physiological vitals, vasopressor infusions,
+      fluid balance, laboratory measurements, microbiology cultures, and medication orders.
+    schemas:
+      - mimiciv_icu
+    tables:
+      - mimiciv_hosp.patients
+      - mimiciv_hosp.labevents
+      - mimiciv_hosp.d_labitems
+      - mimiciv_hosp.microbiologyevents
+      - mimiciv_hosp.prescriptions
+      - mimiciv_hosp.emar
+      - mimiciv_hosp.emar_detail
+      - mimiciv_hosp.pharmacy
+      - mimiciv_hosp.poe
+      - mimiciv_hosp.poe_detail
+      - mimiciv_hosp.omr
+
+  - name: FHIR R4 Interoperability
+    color: "#8b5cf6"
+    enabled: true
+    description: >
+      HL7 FHIR R4 / US Core flattened clinical views bridging ED triage vitals, encounters,
+      conditions, and ICU medication administrations to MIMIC-IV relational identifiers.
+    schemas:
+      - fhir_r4
+    tables: []
+
+  - name: Hospital Administrative & Billing
+    color: "#f97316"
+    enabled: true
+    description: >
+      Inpatient hospital admission records, administrative ICD-9/10 diagnosis and procedure billing
+      codes, DRG/HCPCS reimbursement events, provider rosters, and ward transfer logs.
+    schemas: []
+    tables:
+      - mimiciv_hosp.admissions
+      - mimiciv_hosp.diagnoses_icd
+      - mimiciv_hosp.d_icd_diagnoses
+      - mimiciv_hosp.drgcodes
+      - mimiciv_hosp.hcpcsevents
+      - mimiciv_hosp.d_hcpcs
+      - mimiciv_hosp.procedures_icd
+      - mimiciv_hosp.d_icd_procedures
+      - mimiciv_hosp.services
+      - mimiciv_hosp.transfers
+      - mimiciv_hosp.provider
+
+# Auto Ontology enforces MAX_TAG_NAME_LENGTH = 25 characters on all tag names.
+tags:
+  - name: PII
+    system_protected: true
+    description: >
+      System-protected PII/PHI tag. Attaching to any catalog column triggers Auto Ontology
+      withhold_pii_column_values(), clearing sample_values and redacting pgvector embeddings.
+  - name: PHI-Quasi-Identifier
+    system_protected: false
+    description: >
+      HIPAA Safe Harbor quasi-identifiers and MIMIC-IV temporal shift anchors (anchor_year,
+      anchor_year_group) restricted from direct cohort export.
+  - name: Clinician-Certified
+    system_protected: false
+    description: >
+      Certified clinical entities and physiological metrics audited for grain uniqueness and unit safety.
+  - name: FHIR-Bridge
+    system_protected: false
+    description: >
+      Cross-schema HL7 FHIR R4 interoperability tables bridging to MIMIC-IV relational keys.
+
+tag_attachments:
+  # Explicit PII column targets (triggers sample_values withholding + pgvector redaction)
+  - tag: PII
+    target_type: column
+    targets:
+      - mimiciv_hosp.patients.dod
+      - mimiciv_hosp.admissions.deathtime
+      - fhir_r4.fhir_patient.birth_date
+
+  # Explicit PHI Quasi-Identifier column targets
+  - tag: PHI-Quasi-Identifier
+    target_type: column
+    targets:
+      - mimiciv_hosp.patients.anchor_year
+      - mimiciv_hosp.patients.anchor_year_group
+      - mimiciv_hosp.patients.dod
+      - mimiciv_hosp.admissions.deathtime
+      - fhir_r4.fhir_patient.birth_date
+
+  # FHIR-Bridge table targets
+  - tag: FHIR-Bridge
+    target_type: table
+    targets:
+      - fhir_r4.fhir_patient
+      - fhir_r4.fhir_encounter
+      - fhir_r4.fhir_encounter_ed
+      - fhir_r4.fhir_encounter_icu
+      - fhir_r4.fhir_condition
+      - fhir_r4.fhir_observation_vitals_ed
+      - fhir_r4.fhir_med_admin_icu
+
+  # Clinician-Certified core clinical table targets
+  - tag: Clinician-Certified
+    target_type: table
+    targets:
+      - mimiciv_icu.icustays
+      - mimiciv_icu.chartevents
+      - mimiciv_icu.inputevents
+      - mimiciv_icu.outputevents
+      - mimiciv_icu.procedureevents
+      - mimiciv_hosp.patients
+      - mimiciv_hosp.labevents
+      - mimiciv_hosp.microbiologyevents
+
+# Rule-based auto-tagging via POST /api/rules (PascalCase filters.objects required!)
+rules:
+  - name: PHI Birth Date Column Auto-Tag
+    search_term: birth_date
+    text_match_option: contains
+    filters:
+      description: false
+      synonyms: true
+      objects:
+        - Column
+    tags:
+      - PII
+
+  - name: PHI Death Timestamp Column Auto-Tag
+    search_term: death
+    text_match_option: contains
+    filters:
+      description: false
+      synonyms: true
+      objects:
+        - Column
+    tags:
+      - PII
+
+  - name: PHI Anchor Year Quasi-Identifier Auto-Tag
+    search_term: anchor_year
+    text_match_option: contains
+    filters:
+      description: false
+      synonyms: true
+      objects:
+        - Column
+    tags:
+      - PHI-Quasi-Identifier
+
+# Restricted PHI/PII columns forbidden from raw unapproved SELECT projections in attested receipts
+restricted_phi_columns:
+  - dod
+  - birth_date
+  - deathtime
+  - anchor_year
+  - anchor_year_group
+  - ssn
+  - mrn
+  - patient_name
+  - first_name
+  - last_name
+  - phone
+  - email
+  - address

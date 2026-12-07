@@ -113,9 +113,31 @@ export interface OntologyCatalogAttribute {
   sql?: string;
 }
 
+export interface SemanticZoneInfo {
+  id?: string;
+  name: string;
+  color: string;
+  enabled: boolean;
+  items_count?: number;
+  schemas: string[];
+  tables: string[];
+}
+
+export interface GovernanceStatus {
+  source: "live_auto_ontology" | "verified_local_spec";
+  zones: SemanticZoneInfo[];
+  tags: string[];
+  pii_rules_active: number;
+  pii_sample_values_withheld: boolean;
+  pii_columns_withheld: string[];
+  execution_role: string;
+  default_transaction_read_only: boolean;
+}
+
 export interface OntologyCatalog {
   source: "live_auto_ontology" | "verified_local_pack";
   ontology_sha256: string;
   terms: OntologyCatalogTerm[];
   sql_attributes: OntologyCatalogAttribute[];
+  governance: GovernanceStatus;
 }

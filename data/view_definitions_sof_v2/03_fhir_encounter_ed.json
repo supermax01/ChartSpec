@@ -1,0 +1,70 @@
+{
+  "resourceType": "ViewDefinition",
+  "url": "https://chartspec.org/fhir/ViewDefinition/fhir_encounter_ed",
+  "name": "fhir_encounter_ed",
+  "title": "MIMIC-IV FHIR R4 Emergency Department Encounter View",
+  "status": "active",
+  "description": "FHIR R4 Emergency Department visit linked to parent hospital Encounter via part_of_encounter_fhir_id.",
+  "fhirVersion": ["4.0.1"],
+  "resource": "Encounter",
+  "where": [
+    {
+      "path": "identifier.where(system='http://mimic.mit.edu/fhir/mimic/identifier/encounter-ed').exists()",
+      "description": "Select Emergency Department visits (MimicEncounterED profile)"
+    }
+  ],
+  "select": [
+    {
+      "column": [
+        {
+          "name": "fhir_id",
+          "path": "getResourceKey()",
+          "type": "id",
+          "description": "FHIR ED Encounter UUID"
+        },
+        {
+          "name": "patient_fhir_id",
+          "path": "subject.getReferenceKey(Patient)",
+          "type": "id",
+          "description": "FHIR Patient UUID"
+        },
+        {
+          "name": "part_of_encounter_fhir_id",
+          "path": "partOf.getReferenceKey(Encounter)",
+          "type": "id",
+          "description": "Parent hospital FHIR Encounter UUID (links ED visit to inpatient admission)"
+        },
+        {
+          "name": "mimic_ed_stay_id",
+          "path": "identifier.where(system='http://mimic.mit.edu/fhir/mimic/identifier/encounter-ed').first().value",
+          "type": "integer64",
+          "description": "MIMIC-IV-ED stay_id"
+        },
+        {
+          "name": "admit_source",
+          "path": "hospitalization.admitSource.coding.first().code",
+          "type": "code",
+          "description": "ED arrival transport / admit source"
+        },
+        {
+          "name": "discharge_disposition",
+          "path": "hospitalization.dischargeDisposition.coding.first().code",
+          "type": "code",
+          "description": "ED disposition (ADMITTED, HOME, etc.)"
+        },
+        {
+          "name": "period_start",
+          "path": "period.start",
+          "type": "dateTime",
+          "description": "ED arrival timestamp"
+        },
+        {
+          "name": "period_end",
+          "path": "period.end",
+          "type": "dateTime",
+          "description": "ED departure timestamp"
+        }
+      ]
+    }
+  ]
+}

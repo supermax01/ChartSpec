@@ -1,0 +1,82 @@
+{
+  "resourceType": "ViewDefinition",
+  "url": "https://chartspec.org/fhir/ViewDefinition/fhir_encounter",
+  "name": "fhir_encounter",
+  "title": "MIMIC-IV FHIR R4 Hospital Encounter View",
+  "status": "active",
+  "description": "FHIR R4 Hospital Encounter mapped to mimiciv_hosp.admissions via mimic_hadm_id.",
+  "fhirVersion": ["4.0.1"],
+  "resource": "Encounter",
+  "where": [
+    {
+      "path": "identifier.where(system='http://mimic.mit.edu/fhir/mimic/identifier/encounter-hosp').exists()",
+      "description": "Select hospital inpatient admissions (MimicEncounter profile)"
+    }
+  ],
+  "select": [
+    {
+      "column": [
+        {
+          "name": "fhir_id",
+          "path": "getResourceKey()",
+          "type": "id",
+          "description": "FHIR Encounter resource UUID"
+        },
+        {
+          "name": "patient_fhir_id",
+          "path": "subject.getReferenceKey(Patient)",
+          "type": "id",
+          "description": "FHIR Patient UUID"
+        },
+        {
+          "name": "mimic_hadm_id",
+          "path": "identifier.where(system='http://mimic.mit.edu/fhir/mimic/identifier/encounter-hosp').first().value",
+          "type": "integer",
+          "description": "MIMIC-IV hospital admission ID (hadm_id)"
+        },
+        {
+          "name": "class_code",
+          "path": "class.code",
+          "type": "code",
+          "description": "Encounter class code (AMB, EMER, IMP, ACUTE)"
+        },
+        {
+          "name": "status",
+          "path": "status",
+          "type": "code",
+          "description": "Encounter status"
+        },
+        {
+          "name": "service_type",
+          "path": "serviceType.coding.first().code",
+          "type": "code",
+          "description": "Hospital clinical service code"
+        },
+        {
+          "name": "admit_source",
+          "path": "hospitalization.admitSource.coding.first().code",
+          "type": "code",
+          "description": "Admission source"
+        },
+        {
+          "name": "discharge_disposition",
+          "path": "hospitalization.dischargeDisposition.coding.first().code",
+          "type": "code",
+          "description": "Discharge disposition"
+        },
+        {
+          "name": "period_start",
+          "path": "period.start",
+          "type": "dateTime",
+          "description": "Hospital encounter start timestamp"
+        },
+        {
+          "name": "period_end",
+          "path": "period.end",
+          "type": "dateTime",
+          "description": "Hospital encounter end timestamp"
+        }
+      ]
+    }
+  ]
+}

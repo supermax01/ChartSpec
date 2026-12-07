@@ -4,13 +4,17 @@ import { NextResponse } from "next/server";
 import demoPresets from "@/data/demoPresets.json";
 import { getAuthHeaders, getAutoOntologyUrl } from "@/lib/autoOntologyServer";
 import {
+  CANONICAL_GOVERNANCE_STATUS,
+  CANONICAL_SEMANTIC_ZONES,
   CANONICAL_SQL_ATTRIBUTES,
   CANONICAL_TERMS,
 } from "@/lib/sqlLineage";
 import type {
+  GovernanceStatus,
   OntologyCatalog,
   OntologyCatalogAttribute,
   OntologyCatalogTerm,
+  SemanticZoneInfo,
 } from "@/lib/types";
 
 function readLatestOntologySha(): string {
@@ -43,6 +47,22 @@ function extractItems(raw: unknown): Array<Record<string, unknown>> {
   return [];
 }
 
+function resolveAdminUidFromOwners(raw: unknown): string | null {
+  const owners = extractItems(raw);
+  let fallbackUid: string | null = null;
+  for (const owner of owners) {
+    if (owner.kind !== "user" || typeof owner.id !== "string" || !owner.id.trim()) continue;
+    if (!fallbackUid) fallbackUid = owner.id.trim();
+    const perms = Array.isArray(owner.permissions)
+      ? owner.permissions.map((p) => String(p))
+      : [];
+    if (perms.includes("zone:manage") || perms.includes("tag:manage")) {
+      return owner.id.trim();
+    }
+  }
+  return fallbackUid;
+}
+
 export async function GET() {
   const baseUrl = getAutoOntologyUrl();
   const ontologySha = readLatestOntologySha();
@@ -55,11 +75,17 @@ export async function GET() {
   );
 
   let source: OntologyCatalog["source"] = "verified_local_pack";
+  let governance: GovernanceStatus = {
+    ...CANONICAL_GOVERNANCE_STATUS,
+    zones: CANONICAL_SEMANTIC_ZONES.map((z) => ({ ...z })),
+    tags: [...CANONICAL_GOVERNANCE_STATUS.tags],
+    pii_columns_withheld: [...CANONICAL_GOVERNANCE_STATUS.pii_columns_withheld],
+  };
 
   try {
     const headers = await getAuthHeaders();
     if (Object.keys(headers).length > 0) {
-      const [termsRes, caRes] = await Promise.all([
+      const [termsRes, caRes, ownersRes, tagsRes, rulesRes] = await Promise.all([
         fetch(`${baseUrl}/api/terms`, {
           headers,
           signal: AbortSignal.timeout(2500),
@@ -68,6 +94,18 @@ export async function GET() {
           headers,
           signal: AbortSignal.timeout(2500),
         }),
+        fetch(`${baseUrl}/api/owners`, {
+          headers,
+          signal: AbortSignal.timeout(2500),
+        }).catch(() => null),
+        fetch(`${baseUrl}/api/tags`, {
+          headers,
+          signal: AbortSignal.timeout(2500),
+        }).catch(() => null),
+        fetch(`${baseUrl}/api/rules`, {
+          headers,
+          signal: AbortSignal.timeout(2500),
+        }).catch(() => null),
       ]);
 
       if (termsRes.ok) {
@@ -80,8 +118,13 @@ export async function GET() {
           const existing = termsByName.get(name.toLowerCase());
           if (existing) {
             if (desc) existing.description = desc;
-            if (typeof lt.description_certified === "boolean" || typeof lt.name_certified === "boolean") {
-              existing.certified = Boolean(lt.description_certified ?? lt.name_certified ?? existing.certified);
+            if (
+              typeof lt.description_certified === "boolean" ||
+              typeof lt.name_certified === "boolean"
+            ) {
+              existing.certified = Boolean(
+                lt.description_certified ?? lt.name_certified ?? existing.certified,
+              );
             }
           }
         }
@@ -113,9 +156,86 @@ export async function GET() {
           }
         }
       }
+
+      // Live Semantic Zones, Tags & PII Auto-Tagging Rules
+      const zonesByName = new Map<string, SemanticZoneInfo>(
+        CANONICAL_SEMANTIC_ZONES.map((z) => [z.name.toLowerCase(), { ...z }]),
+      );
+      let liveGovFetched = false;
+
+      if (ownersRes && ownersRes.ok) {
+        const adminUid = resolveAdminUidFromOwners(await ownersRes.json());
+        if (adminUid) {
+          const zonesRes = await fetch(
+            `${baseUrl}/api/zones?uid=${encodeURIComponent(adminUid)}`,
+            {
+              headers,
+              signal: AbortSignal.timeout(2500),
+            },
+          ).catch(() => null);
+
+          if (zonesRes && zonesRes.ok) {
+            liveGovFetched = true;
+            const liveZones = extractItems(await zonesRes.json());
+            for (const lz of liveZones) {
+              const name = String(lz.name ?? "").trim();
+              if (!name) continue;
+              const key = name.toLowerCase();
+              const color = String(lz.color ?? "#0ea5e9").trim();
+              const enabled = typeof lz.enabled === "boolean" ? lz.enabled : true;
+              const id = typeof lz.id === "string" ? lz.id : undefined;
+              const existing = zonesByName.get(key);
+              if (existing) {
+                existing.id = id;
+                existing.color = color || existing.color;
+                existing.enabled = enabled;
+              } else {
+                zonesByName.set(key, {
+                  id,
+                  name,
+                  color,
+                  enabled,
+                  schemas: [],
+                  tables: [],
+                });
+              }
+            }
+          }
+        }
+      }
+
+      let liveTagNames = governance.tags;
+      if (tagsRes && tagsRes.ok) {
+        liveGovFetched = true;
+        const parsedTags = extractItems(await tagsRes.json())
+          .map((t) => String(t.name ?? "").trim())
+          .filter(Boolean);
+        if (parsedTags.length > 0) {
+          liveTagNames = parsedTags;
+        }
+      }
+
+      let piiRulesCount = governance.pii_rules_active;
+      if (rulesRes && rulesRes.ok) {
+        liveGovFetched = true;
+        const parsedRules = extractItems(await rulesRes.json());
+        if (parsedRules.length > 0) {
+          piiRulesCount = parsedRules.length;
+        }
+      }
+
+      if (liveGovFetched) {
+        governance = {
+          ...governance,
+          source: "live_auto_ontology",
+          zones: Array.from(zonesByName.values()),
+          tags: liveTagNames,
+          pii_rules_active: piiRulesCount,
+        };
+      }
     }
   } catch {
-    // Fallback cleanly to verified local clinical pack catalog
+    // Fallback cleanly to verified local clinical pack & governance spec
   }
 
   const catalog: OntologyCatalog = {
@@ -123,6 +243,7 @@ export async function GET() {
     ontology_sha256: ontologySha,
     terms: Array.from(termsByName.values()),
     sql_attributes: Array.from(attrsByName.values()),
+    governance,
   };
 
   return NextResponse.json(catalog);

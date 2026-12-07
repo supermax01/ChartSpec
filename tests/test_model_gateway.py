@@ -1,4 +1,4 @@
-"""Unit tests for ChartSpec local OpenAI + Claude model gateway."""
+"""Unit tests for ChartSpec local OpenAI + Claude + optional Gemini model gateway."""
 
 from __future__ import annotations
 
@@ -15,8 +15,10 @@ def _make_settings(**overrides) -> Settings:
     defaults = {
         "openai_api_key": "sk-openai-test",
         "anthropic_api_key": "sk-ant-test",
+        "gemini_api_key": "",
         "openai_base_url": "https://openai.mock/v1",
         "anthropic_base_url": "https://anthropic.mock/v1",
+        "gemini_base_url": "https://gemini.mock/v1beta",
         "openai_embed_model": "text-embedding-3-large",
         "embed_dimensions": 2048,
         "anthropic_reasoning_effort": "medium",
@@ -42,6 +44,7 @@ def test_health_reports_dimensions_and_providers():
         "anthropic_reasoning_effort": "medium",
         "openai_configured": True,
         "anthropic_configured": False,
+        "gemini_configured": False,
     }
 
 
@@ -51,6 +54,7 @@ def test_health_rejects_placeholder_example_keys():
         settings=_make_settings(
             openai_api_key="sk-proj-your-openai-key-here",
             anthropic_api_key="sk-ant-your-anthropic-key-here",
+            gemini_api_key="your-gemini-key-here",
         ),
         http_client=httpx.AsyncClient(transport=transport),
     )
@@ -59,6 +63,7 @@ def test_health_rejects_placeholder_example_keys():
     assert resp.status_code == 200
     assert resp.json()["openai_configured"] is False
     assert resp.json()["anthropic_configured"] is False
+    assert resp.json()["gemini_configured"] is False
 
 
 def test_embeddings_strips_nvidia_fields_and_injects_2048_dims():
@@ -548,3 +553,265 @@ def test_embedding_lru_cache_deduplicates_across_embeddings_and_reranking():
         )
         assert r2.status_code == 200
         assert len(upstream_inputs) == 2
+
+
+def test_gemini_missing_key_fails_fast_with_clear_500():
+    transport = httpx.MockTransport(lambda req: httpx.Response(200))
+    app = create_app(
+        settings=_make_settings(gemini_api_key="your-gemini-key-here"),
+        http_client=httpx.AsyncClient(transport=transport),
+    )
+    with TestClient(app) as client:
+        resp = client.post(
+            "/v1/chat/completions",
+            json={
+                "model": "gemini-2.5-pro",
+                "messages": [{"role": "user", "content": "SELECT 1;"}],
+            },
+        )
+    assert resp.status_code == 500
+    assert "GEMINI_API_KEY" in resp.json()["detail"]
+
+
+def test_chat_completions_translates_gemini_with_tools_and_tool_results():
+    captured: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["url"] = str(request.url)
+        captured["x_goog_api_key"] = request.headers.get("x-goog-api-key")
+        captured["body"] = json.loads(request.content.decode())
+        return httpx.Response(
+            200,
+            json={
+                "responseId": "gem_resp_42",
+                "candidates": [
+                    {
+                        "content": {
+                            "role": "model",
+                            "parts": [
+                                {"text": "Internal Gemini thought", "thought": True},
+                                {
+                                    "functionCall": {
+                                        "id": "gcall_1",
+                                        "name": "retrieve",
+                                        "args": {"q": "sepsis3 sofa"},
+                                    }
+                                },
+                            ],
+                        },
+                        "finishReason": "STOP",
+                    }
+                ],
+                "usageMetadata": {
+                    "promptTokenCount": 310,
+                    "candidatesTokenCount": 25,
+                    "totalTokenCount": 335,
+                    "cachedContentTokenCount": 180,
+                },
+            },
+        )
+
+    app = create_app(
+        settings=_make_settings(gemini_api_key="AIzaSyMockTestKey123"),
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+    )
+    with TestClient(app) as client:
+        health_resp = client.get("/health")
+        assert health_resp.json()["gemini_configured"] is True
+
+        resp = client.post(
+            "/v1/chat/completions",
+            json={
+                "model": "google/gemini-2.5-pro",
+                "messages": [
+                    {"role": "system", "content": "You write certified ICU SQL."},
+                    {"role": "user", "content": "Find Sepsis-3"},
+                    {"role": "user", "content": "cohort count"},
+                    {
+                        "role": "assistant",
+                        "content": None,
+                        "tool_calls": [
+                            {
+                                "id": "call_init",
+                                "type": "function",
+                                "function": {
+                                    "name": "retrieve",
+                                    "arguments": '{"q": "icustays"}',
+                                },
+                            }
+                        ],
+                    },
+                    {
+                        "role": "tool",
+                        "tool_call_id": "call_init",
+                        "content": '{"matches": ["mimiciv_icu.icustays"]}',
+                    },
+                ],
+                "temperature": 0.1,
+                "top_p": 0.9,
+                "max_tokens": 2048,
+                "response_format": {"type": "json_object"},
+                "tools": [
+                    {
+                        "type": "function",
+                        "function": {
+                            "name": "retrieve",
+                            "description": "Search certified clinical ontology",
+                            "parameters": {
+                                "$schema": "http://json-schema.org/draft-07/schema#",
+                                "type": "object",
+                                "additionalProperties": False,
+                                "properties": {"q": {"type": "string", "title": "Query"}},
+                                "required": ["q"],
+                            },
+                        },
+                    }
+                ],
+                "tool_choice": {"type": "function", "function": {"name": "retrieve"}},
+            },
+        )
+
+    assert resp.status_code == 200
+    assert captured["url"] == "https://gemini.mock/v1beta/models/gemini-2.5-pro:generateContent"
+    assert captured["x_goog_api_key"] == "AIzaSyMockTestKey123"
+
+    gbody = captured["body"]
+    assert "Respond with valid JSON only." in gbody["systemInstruction"]["parts"][0]["text"]
+    assert gbody["generationConfig"]["responseMimeType"] == "application/json"
+    assert gbody["generationConfig"]["maxOutputTokens"] == 2048
+    assert [c["role"] for c in gbody["contents"]] == ["user", "model", "user"]
+    assert len(gbody["contents"][0]["parts"]) == 2
+    assert gbody["contents"][1]["parts"][0]["functionCall"]["name"] == "retrieve"
+    assert gbody["contents"][2]["parts"][0]["functionResponse"]["name"] == "retrieve"
+
+    decl = gbody["tools"][0]["functionDeclarations"][0]
+    assert "$schema" not in decl["parameters"]
+    assert "additionalProperties" not in decl["parameters"]
+    assert "title" not in decl["parameters"]["properties"]["q"]
+    assert gbody["toolConfig"] == {
+        "functionCallingConfig": {"mode": "ANY", "allowedFunctionNames": ["retrieve"]}
+    }
+
+    data = resp.json()
+    assert data["id"] == "gem_resp_42"
+    assert data["model"] == "google/gemini-2.5-pro"
+    assert data["choices"][0]["finish_reason"] == "tool_calls"
+    assert data["choices"][0]["message"]["content"] is None
+    assert data["choices"][0]["message"]["tool_calls"][0]["function"]["name"] == "retrieve"
+    assert json.loads(data["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"]) == {
+        "q": "sepsis3 sofa"
+    }
+    assert data["usage"]["prompt_tokens"] == 310
+    assert data["usage"]["completion_tokens"] == 25
+    assert data["usage"]["total_tokens"] == 335
+    assert data["usage"]["prompt_tokens_details"]["cached_tokens"] == 180
+
+
+def test_chat_completions_gemini_true_incremental_sse_stream_and_tool_calls():
+    gem_events = [
+        {
+            "responseId": "gem_stream_1",
+            "candidates": [
+                {
+                    "content": {
+                        "role": "model",
+                        "parts": [{"text": "Hidden reasoning", "thought": True}],
+                    }
+                }
+            ],
+        },
+        {
+            "responseId": "gem_stream_1",
+            "candidates": [
+                {
+                    "content": {
+                        "role": "model",
+                        "parts": [{"text": "SELECT "}],
+                    }
+                }
+            ],
+        },
+        {
+            "responseId": "gem_stream_1",
+            "candidates": [
+                {
+                    "content": {
+                        "role": "model",
+                        "parts": [
+                            {"text": "COUNT(*);"},
+                            {
+                                "functionCall": {
+                                    "id": "gcall_99",
+                                    "name": "run_sql",
+                                    "args": {"sql": "SELECT 1"},
+                                }
+                            },
+                        ],
+                    },
+                    "finishReason": "STOP",
+                }
+            ],
+            "usageMetadata": {
+                "promptTokenCount": 150,
+                "candidatesTokenCount": 12,
+                "totalTokenCount": 162,
+                "cachedContentTokenCount": 100,
+            },
+        },
+    ]
+    sse_bytes = "".join(f"data: {json.dumps(e)}\n\n" for e in gem_events).encode("utf-8")
+    captured_url: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured_url["url"] = str(request.url)
+        return httpx.Response(
+            200,
+            content=sse_bytes,
+            headers={"content-type": "text/event-stream; charset=utf-8"},
+        )
+
+    app = create_app(
+        settings=_make_settings(gemini_api_key="AIzaSyMockStreamKey"),
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+    )
+    chunks: list[dict] = []
+    with TestClient(app) as client:
+        with client.stream(
+            "POST",
+            "/v1/chat/completions",
+            json={
+                "model": "gemini-2.5-flash",
+                "messages": [{"role": "user", "content": "count rows"}],
+                "stream": True,
+                "stream_options": {"include_usage": True},
+            },
+        ) as resp:
+            raw_text = b"".join(resp.iter_bytes()).decode("utf-8")
+
+    assert (
+        captured_url["url"]
+        == "https://gemini.mock/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse"
+    )
+    assert "Hidden reasoning" not in raw_text
+    for line in raw_text.splitlines():
+        if line.startswith("data:") and line.strip() != "data: [DONE]":
+            chunks.append(json.loads(line[len("data:") :].strip()))
+
+    text_pieces = [
+        c["choices"][0]["delta"].get("content", "")
+        for c in chunks
+        if c["choices"][0]["delta"].get("content")
+    ]
+    assert "".join(text_pieces) == "SELECT COUNT(*);"
+    tool_deltas = [
+        c["choices"][0]["delta"]["tool_calls"][0]
+        for c in chunks
+        if c["choices"][0]["delta"].get("tool_calls")
+    ]
+    assert len(tool_deltas) == 1
+    assert tool_deltas[0]["id"] == "gcall_99"
+    assert tool_deltas[0]["function"]["name"] == "run_sql"
+    assert json.loads(tool_deltas[0]["function"]["arguments"]) == {"sql": "SELECT 1"}
+    assert chunks[-1]["choices"][0]["finish_reason"] == "tool_calls"
+    assert chunks[-1]["usage"]["prompt_tokens"] == 150
+    assert chunks[-1]["usage"]["prompt_tokens_details"]["cached_tokens"] == 100

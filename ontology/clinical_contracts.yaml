@@ -1,0 +1,369 @@
+version: "1.0.0"
+description: >
+  Declarative Clinical SQL AST & Live PostgreSQL Data Contracts for ChartSpec.
+  Enforces unit-admixture filters, pre-admission causal baseline joins, multi-episode
+  grain deduplication, cross-schema ED-to-ICU encounter disambiguation, physiological
+  range bounds, zero NaN/Infinity guarantees, and mortality subset invariants.
+
+global_invariants:
+  require_non_empty_grain_key: true
+  require_grain_key_in_outer_projection: true
+  require_certified_flag: true
+  forbid_outer_select_star: true
+  require_readonly_select_ast: true
+  forbid_nan_or_infinity_live: true
+
+ast_contracts:
+  # --- Core Clinical Pack (11 required attributes) ---
+  - attribute: first_24h_net_fluid_balance_ml
+    optional: false
+    grain_key: [stay_id]
+    rationale: >
+      mimiciv_icu.inputevents mixes 9 amountuom units (ml, mg, mcg, units, dose, grams,
+      mEq, mEq., mmol). Summing intake without LOWER(amountuom) = 'ml' or co-joining
+      inputevents and outputevents in one SELECT silently corrupts fluid balance.
+    must_reference_tables:
+      - mimiciv_icu.icustays
+      - mimiciv_icu.inputevents
+      - mimiciv_icu.outputevents
+    must_reference_columns:
+      - mimiciv_icu.inputevents.amountuom
+      - mimiciv_icu.outputevents.valueuom
+    must_call_functions: [lower, coalesce]
+    must_contain_string_literals: ["ml"]
+    forbid_cojoined_tables_in_same_select:
+      - [mimiciv_icu.inputevents, mimiciv_icu.outputevents]
+
+  - attribute: normalized_vasopressor_nee_mcg_kg_min
+    optional: false
+    grain_key: [stay_id, itemid]
+    rationale: >
+      Vasopressin (itemid 222315) is charted in units/hour and must divide by 60.0
+      before applying the 2.5 Norepinephrine-Equivalent (NEE) weight alongside
+      catecholamines (221906, 221289, 221749, 221662).
+    must_reference_tables:
+      - mimiciv_icu.inputevents
+      - mimiciv_icu.d_items
+    must_contain_numeric_literals: [221906, 221289, 221749, 221662, 222315, 60.0, 2.5]
+
+  - attribute: kdigo_creatinine_aki_flag
+    optional: false
+    grain_key: [stay_id]
+    rationale: >
+      Outpatient and pre-admission labevents rows have hadm_id IS NULL. Joining
+      labevents on hadm_id silently drops pre-admission 7-day KDIGO baseline serum
+      creatinine (itemid 50912); join MUST bind on subject_id only.
+    must_reference_tables:
+      - mimiciv_icu.icustays
+      - mimiciv_hosp.labevents
+    must_contain_numeric_literals: [50912, 0.3, 1.5]
+    table_join_rules:
+      - table: mimiciv_hosp.labevents
+        required_columns: [subject_id]
+        forbidden_columns: [hadm_id]
+
+  - attribute: sepsis_icu_cohort_flag
+    optional: false
+    grain_key: [stay_id]
+    rationale: >
+      ICD-9 and ICD-10 diagnosis lookups must join d_icd_diagnoses on BOTH icd_code
+      and icd_version, paired with IV antibiotics ('08-Antibiotics (IV)') and cultures.
+    must_reference_tables:
+      - mimiciv_icu.icustays
+      - mimiciv_hosp.diagnoses_icd
+      - mimiciv_hosp.d_icd_diagnoses
+      - mimiciv_icu.inputevents
+      - mimiciv_hosp.microbiologyevents
+    must_contain_string_literals: ["08-Antibiotics (IV)"]
+    table_join_rules:
+      - table: mimiciv_hosp.d_icd_diagnoses
+        required_columns: [icd_code, icd_version]
+        forbidden_columns: []
+
+  - attribute: patient_first_stay_28d_mortality
+    optional: false
+    grain_key: [subject_id]
+    rationale: >
+      26 demo patients have multiple ICU stays; patient-level 28-day mortality must
+      deduplicate to index ICU stay via DISTINCT ON (subject_id).
+    must_reference_tables:
+      - mimiciv_icu.icustays
+      - mimiciv_hosp.patients
+    must_use_distinct_on: [subject_id]
+
+  - attribute: first_24h_peak_lactate_mmol_l
+    optional: false
+    grain_key: [stay_id]
+    rationale: >
+      First-24h blood lactate (itemid 50813) must join labevents on subject_id +
+      charttime window rather than hadm_id so ED/pre-admission draws are retained.
+    must_reference_tables:
+      - mimiciv_icu.icustays
+      - mimiciv_hosp.labevents
+    must_contain_numeric_literals: [50813]
+    table_join_rules:
+      - table: mimiciv_hosp.labevents
+        required_columns: [subject_id]
+        forbidden_columns: [hadm_id]
+
+  - attribute: icu_30d_readmission_flag
+    optional: false
+    grain_key: [stay_id]
+    rationale: >
+      30-day ICU readmission requires window function LAG(outtime) partitioned by subject_id.
+    must_reference_tables:
+      - mimiciv_icu.icustays
+    must_call_functions: [lag]
+
+  - attribute: ed_admitting_encounter_to_icu_bridge
+    optional: false
+    grain_key: [stay_id]
+    rationale: >
+      A single inpatient admission (hadm_id) can link to multiple FHIR ED encounters
+      (e.g. an earlier 'HOME' ED visit plus the admitting 'ADMITTED' ED visit).
+      Must resolve 1 admitting ED encounter per mimic_hadm_id via DISTINCT ON.
+    must_reference_tables:
+      - mimiciv_icu.icustays
+      - fhir_r4.fhir_encounter
+      - fhir_r4.fhir_encounter_ed
+    must_use_distinct_on: [mimic_hadm_id]
+    must_contain_string_literals: ["ADMITTED"]
+
+  - attribute: ed_to_icu_triage_shock_index
+    optional: false
+    grain_key: [stay_id]
+    rationale: >
+      Cross-schema ED-to-ICU Shock Index (HR LOINC 8867-4 / SBP LOINC 8480-6) must
+      deduplicate admitting ED encounters via DISTINCT ON (mimic_hadm_id) + 'ADMITTED'.
+    must_reference_tables:
+      - mimiciv_icu.icustays
+      - fhir_r4.fhir_encounter
+      - fhir_r4.fhir_encounter_ed
+      - fhir_r4.fhir_observation_vitals_ed
+    must_use_distinct_on: [mimic_hadm_id]
+    must_contain_string_literals: ["ADMITTED", "8867-4", "8480-6"]
+
+  - attribute: invasive_ventilation_duration_hours
+    optional: false
+    grain_key: [stay_id]
+    rationale: >
+      Invasive mechanical ventilation duration sums procedureevents for itemid 225792.
+    must_reference_tables:
+      - mimiciv_icu.procedureevents
+    must_contain_numeric_literals: [225792]
+
+  - attribute: first_24h_weight_normalized_urine_output_ml_kg_hr
+    optional: false
+    grain_key: [stay_id]
+    rationale: >
+      True urine output (mL/kg/hr) must filter canonical MIT-LCP urine itemids (e.g.
+      226559 Foley), subtract GU irrigant (227488), and normalize by admission weight
+      (226512) * 24.0 hours.
+    must_reference_tables:
+      - mimiciv_icu.icustays
+      - mimiciv_icu.outputevents
+      - mimiciv_icu.chartevents
+    must_contain_numeric_literals: [226559, 227488, 226512, 24.0]
+    must_contain_string_literals: ["ml"]
+
+  # --- Modular Addon Pack: Physiological Sepsis-3 & 6-Organ SOFA (enforced when present) ---
+  - attribute: first_24h_sofa_score_breakdown
+    optional: true
+    grain_key: [stay_id]
+    rationale: >
+      6-organ first-24h SOFA breakdown must score Respiration (FiO2 223835), Coagulation
+      (Platelets 51265), Liver (Bilirubin 50885), Cardiovascular, CNS, and Renal
+      (Creatinine 50912) at strict 1-row-per-stay_id grain.
+    must_reference_tables:
+      - mimiciv_icu.icustays
+      - mimiciv_hosp.labevents
+      - mimiciv_icu.chartevents
+    must_contain_numeric_literals: [223835, 51265, 50885, 50912]
+
+  - attribute: sepsis3_suspected_infection_onset
+    optional: true
+    grain_key: [stay_id]
+    rationale: >
+      Seymour et al. (JAMA 2016) Sepsis-3 suspected infection requires temporal pairing
+      between systemic antimicrobials and microbiologyevents cultures at stay_id grain.
+    must_reference_tables:
+      - mimiciv_icu.icustays
+      - mimiciv_hosp.microbiologyevents
+
+  - attribute: sepsis3_physiological_vs_icd_cohort
+    optional: true
+    grain_key: [stay_id]
+    rationale: >
+      Contrasts physiological Sepsis-3 (suspected infection + SOFA >= 2) against
+      administrative ICD-coded sepsis from mimiciv_hosp.diagnoses_icd at stay_id grain.
+    must_reference_tables:
+      - mimiciv_icu.icustays
+      - mimiciv_hosp.diagnoses_icd
+
+live_attribute_contracts:
+  first_24h_net_fluid_balance_ml:
+    min_rows: 140
+    max_rows: 140
+    column_bounds:
+      first_24h_net_fluid_balance_ml:
+        min: -30000.0
+        max: 30000.0
+
+  normalized_vasopressor_nee_mcg_kg_min:
+    min_rows: 1
+    max_rows: 500
+    column_bounds:
+      mean_nee_mcg_kg_min:
+        gt: 0.0
+        max: 10.0
+
+  kdigo_creatinine_aki_flag:
+    min_rows: 100
+    max_rows: 140
+
+  sepsis_icu_cohort_flag:
+    min_rows: 140
+    max_rows: 140
+
+  patient_first_stay_28d_mortality:
+    min_rows: 100
+    max_rows: 100
+
+  first_24h_peak_lactate_mmol_l:
+    min_rows: 1
+    max_rows: 140
+    column_bounds:
+      first_24h_peak_lactate_mmol_l:
+        gt: 0.0
+        max: 40.0
+
+  icu_30d_readmission_flag:
+    min_rows: 140
+    max_rows: 140
+
+  ed_admitting_encounter_to_icu_bridge:
+    min_rows: 50
+    max_rows: 140
+    column_bounds:
+      ed_duration_hours:
+        min: 0.0
+        max: 240.0
+
+  ed_to_icu_triage_shock_index:
+    min_rows: 50
+    max_rows: 140
+    column_bounds:
+      ed_shock_index:
+        min: 0.1
+        max: 5.0
+
+  invasive_ventilation_duration_hours:
+    min_rows: 1
+    max_rows: 140
+    column_bounds:
+      invasive_vent_hours:
+        gt: 0.0
+        max: 2500.0
+
+  first_24h_weight_normalized_urine_output_ml_kg_hr:
+    min_rows: 50
+    max_rows: 140
+    column_bounds:
+      uo_ml_kg_hr:
+        min: 0.0
+        max: 30.0
+
+  first_24h_sofa_score_breakdown:
+    optional: true
+    min_rows: 140
+    max_rows: 140
+    column_bounds:
+      sofa_respiration:
+        min: 0
+        max: 4
+      sofa_coagulation:
+        min: 0
+        max: 4
+      sofa_liver:
+        min: 0
+        max: 4
+      sofa_cardiovascular:
+        min: 0
+        max: 4
+      sofa_cns:
+        min: 0
+        max: 4
+      sofa_renal:
+        min: 0
+        max: 4
+      sofa_24h_total:
+        min: 0
+        max: 24
+
+  sepsis3_suspected_infection_onset:
+    optional: true
+    min_rows: 140
+    max_rows: 140
+
+  sepsis3_physiological_vs_icd_cohort:
+    optional: true
+    min_rows: 140
+    max_rows: 140
+    column_bounds:
+      sofa_24h_total:
+        min: 0
+        max: 24
+
+live_sql_invariants:
+  - name: patient_28d_mortality_subset_of_stay_deaths
+    description: >
+      Patient-level index-stay 28-day mortality count must be strictly positive and
+      less than or equal to stay-level 28-day death events (preventing multi-stay inflation).
+    sql: |
+      WITH index_icu AS (
+          SELECT DISTINCT ON (subject_id) subject_id, intime
+          FROM mimiciv_icu.icustays
+          ORDER BY subject_id, intime ASC
+      ),
+      patient_deaths AS (
+          SELECT COUNT(*) AS n
+          FROM index_icu idx
+          JOIN mimiciv_hosp.patients p ON idx.subject_id = p.subject_id
+          WHERE p.dod IS NOT NULL AND p.dod::timestamp <= idx.intime + INTERVAL '28 days'
+      ),
+      stay_deaths AS (
+          SELECT COUNT(*) AS n
+          FROM mimiciv_icu.icustays i
+          JOIN mimiciv_hosp.patients p ON i.subject_id = p.subject_id
+          WHERE p.dod IS NOT NULL AND p.dod::timestamp <= i.intime + INTERVAL '28 days'
+      )
+      SELECT (pd.n > 0 AND pd.n <= sd.n) AS passed,
+             pd.n AS patient_28d_deaths,
+             sd.n AS stay_28d_deaths
+      FROM patient_deaths pd
+      CROSS JOIN stay_deaths sd
+
+  - name: fhir_mimic_patient_1_to_1_reconciliation
+    description: >
+      100% of mimiciv_hosp.patients must reconcile 1:1 with fhir_r4.fhir_patient via
+      mimic_subject_id with zero orphan records.
+    sql: |
+      SELECT (
+          (SELECT COUNT(*) FROM mimiciv_hosp.patients) = 100
+          AND (SELECT COUNT(*) FROM fhir_r4.fhir_patient) = 100
+          AND (
+              SELECT COUNT(*)
+              FROM mimiciv_hosp.patients p
+              JOIN fhir_r4.fhir_patient fp ON p.subject_id = fp.mimic_subject_id
+          ) = 100
+      ) AS passed
+
+  - name: inputevents_unit_admixture_guard_non_vacuous
+    description: >
+      Confirms mimiciv_icu.inputevents contains multiple distinct amountuom units,
+      ensuring the LOWER(amountuom) = 'ml' AST contract guards a live multi-unit hazard.
+    sql: |
+      SELECT (COUNT(DISTINCT LOWER(amountuom)) >= 5) AS passed,
+             COUNT(DISTINCT LOWER(amountuom)) AS distinct_units
+      FROM mimiciv_icu.inputevents
+      WHERE amountuom IS NOT NULL

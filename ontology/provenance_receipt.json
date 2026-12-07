@@ -5,8 +5,8 @@
   "terms_count": 22,
   "sql_attributes_count": 11,
   "artifacts": {
-    "ontology/exports/clinical-ontology.native.yaml": "c5f5ba694671bc393a0c4847487eba6d6c4634f3476f599959a58b09ab96e582",
-    "ontology/exports/clinical-ontology.ossie.zip": "f3d36757c8de4c23e07bef9ea1356b32bd67fbe20bf0c415e79f0c7e19011e98",
+    "ontology/exports/clinical-ontology.native.yaml": "aad39ed2913f3364f8dfc79ae0a0372d84c73f1e0a8dd350d9f3495a40e89508",
+    "ontology/exports/clinical-ontology.ossie.zip": "32a356c222849ae88ca5ec5eaf7f102764d3c6f4a748ed25b01ccf140f710bfa",
     "eval/datasets/mimic_icu_clinical/metadata.json": "02e136efca00c4c441a0b140c528d82907c4abdc278c24ed1774b0679891bea0",
     "eval/datasets/mimic_icu_clinical/custom_analyses.json": "6c7e53f91ba202ddf7e2cbd5ce06d0b722b6e3479f7644d14a58a1610117516b"
   }

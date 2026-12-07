@@ -1,0 +1,94 @@
+{
+  "resourceType": "ViewDefinition",
+  "url": "https://chartspec.org/fhir/ViewDefinition/fhir_med_admin_icu",
+  "name": "fhir_med_admin_icu",
+  "title": "MIMIC-IV FHIR R4 ICU Medication Administration View",
+  "status": "active",
+  "description": "FHIR R4 ICU medication administrations mapped from MimicMedicationAdministrationICU.",
+  "fhirVersion": ["4.0.1"],
+  "resource": "MedicationAdministration",
+  "select": [
+    {
+      "column": [
+        {
+          "name": "fhir_id",
+          "path": "getResourceKey()",
+          "type": "id",
+          "description": "FHIR MedicationAdministration UUID"
+        },
+        {
+          "name": "patient_fhir_id",
+          "path": "subject.getReferenceKey(Patient)",
+          "type": "id",
+          "description": "FHIR Patient UUID"
+        },
+        {
+          "name": "encounter_fhir_id",
+          "path": "context.getReferenceKey(Encounter)",
+          "type": "id",
+          "description": "FHIR ICU Encounter UUID"
+        },
+        {
+          "name": "mimic_itemid",
+          "path": "medication.ofType(CodeableConcept).coding.first().code",
+          "type": "integer",
+          "description": "MIMIC-IV d_items itemid"
+        },
+        {
+          "name": "medication_display",
+          "path": "medication.ofType(CodeableConcept).coding.first().display",
+          "type": "string",
+          "description": "Medication / fluid display label"
+        },
+        {
+          "name": "category",
+          "path": "category.coding.first().code",
+          "type": "code",
+          "description": "ICU medication administration category"
+        },
+        {
+          "name": "dose_value",
+          "path": "dosage.dose.value",
+          "type": "decimal",
+          "description": "Delivered dose amount"
+        },
+        {
+          "name": "dose_unit",
+          "path": "dosage.dose.unit",
+          "type": "string",
+          "description": "Delivered dose unit"
+        },
+        {
+          "name": "rate_value",
+          "path": "dosage.rate.ofType(Quantity).value",
+          "type": "decimal",
+          "description": "Infusion rate value"
+        },
+        {
+          "name": "rate_unit",
+          "path": "dosage.rate.ofType(Quantity).unit",
+          "type": "string",
+          "description": "Infusion rate unit"
+        },
+        {
+          "name": "method",
+          "path": "dosage.method.coding.first().code",
+          "type": "code",
+          "description": "Administration method (e.g. Bolus, Continuous IV)"
+        },
+        {
+          "name": "effective_start",
+          "path": "(effective.ofType(Period).start | effective.ofType(dateTime)).first()",
+          "type": "dateTime",
+          "description": "Administration start or event timestamp"
+        },
+        {
+          "name": "effective_end",
+          "path": "effective.ofType(Period).end",
+          "type": "dateTime",
+          "description": "Administration end timestamp for continuous infusions"
+        }
+      ]
+    }
+  ]
+}

@@ -26,7 +26,11 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from chartspec.ontology.pack import load_clinical_pack, validate_pack_sql_syntax  # noqa: E402
+from chartspec.ontology.pack import (  # noqa: E402
+    load_clinical_pack,
+    load_clinical_pack_with_addons,
+    validate_pack_sql_syntax,
+)
 
 
 def _default_settings() -> dict[str, str]:
@@ -400,28 +404,27 @@ def apply_ontology(
         certified_terms.append(tname)
 
     # 2. Validate & upsert SQL Attributes (fetch existing per term first so validate
-    #    excludes the attribute's own ID on idempotent re-runs).
+    #    excludes the attribute's own ID on idempotent re-runs, including --dry-run).
     existing_sql_attrs_by_tid: dict[str, dict[str, dict[str, Any]]] = {}
-    if not dry_run:
-        for tid_val in sorted(set(resolved_term_ids.values())):
-            existing_resp = client.get(f"/api/terms/{tid_val}/sql-attributes")
-            if existing_resp.status_code != 200:
-                continue
-            existing_raw = existing_resp.json()
-            existing_items = (
-                existing_raw
-                if isinstance(existing_raw, list)
-                else (
-                    existing_raw.get("data")
-                    or existing_raw.get("items")
-                    or []
-                )
+    for tid_val in sorted(set(resolved_term_ids.values())):
+        existing_resp = client.get(f"/api/terms/{tid_val}/sql-attributes")
+        if existing_resp.status_code != 200:
+            continue
+        existing_raw = existing_resp.json()
+        existing_items = (
+            existing_raw
+            if isinstance(existing_raw, list)
+            else (
+                existing_raw.get("data")
+                or existing_raw.get("items")
+                or []
             )
-            existing_sql_attrs_by_tid[tid_val] = {
-                str(x.get("name", "")).strip(): x
-                for x in existing_items
-                if isinstance(x, dict)
-            }
+        )
+        existing_sql_attrs_by_tid[tid_val] = {
+            str(x.get("name", "")).strip(): x
+            for x in existing_items
+            if isinstance(x, dict)
+        }
 
     validated_attrs: list[dict[str, Any]] = []
     for attr in pack.get("sql_attributes", []):
@@ -585,6 +588,50 @@ def apply_ontology(
     }
 
 
+def run_apply_ontology(
+    *,
+    spec_path: Path | None = None,
+    extra_packs: list[str] | None = None,
+    api_url: str | None = None,
+    api_token: str = "",
+    email: str | None = None,
+    password: str | None = None,
+    dry_run: bool = False,
+    run_probes: bool = False,
+) -> dict[str, Any]:
+    """Load base + optional modular packs and apply/validate via Auto Ontology REST API."""
+    defaults = _default_settings()
+    resolved_spec = spec_path or (ROOT_DIR / "ontology" / "clinical_pack.spec.yaml")
+    resolved_api_url = api_url or defaults["api_url"]
+    resolved_token = api_token or os.environ.get("AUTO_ONTOLOGY_API_TOKEN", "")
+    resolved_email = email if email is not None else defaults["email"]
+    resolved_password = password if password is not None else defaults["password"]
+
+    if extra_packs:
+        pack = load_clinical_pack_with_addons(resolved_spec, list(extra_packs))
+    else:
+        pack = load_clinical_pack(resolved_spec)
+
+    headers: dict[str, str] = {}
+    if resolved_token:
+        headers["x-api-key"] = resolved_token
+
+    with httpx.Client(
+        base_url=resolved_api_url,
+        headers=headers,
+        timeout=120.0,
+        trust_env=not _is_local_url(resolved_api_url),
+    ) as client:
+        if not resolved_token:
+            sign_in_session(client, resolved_email, resolved_password)
+        return apply_ontology(
+            client,
+            pack,
+            dry_run=dry_run,
+            run_probes=run_probes,
+        )
+
+
 def main() -> None:
     defaults = _default_settings()
     parser = argparse.ArgumentParser(description=__doc__)
@@ -592,6 +639,13 @@ def main() -> None:
         "--spec",
         type=Path,
         default=ROOT_DIR / "ontology" / "clinical_pack.spec.yaml",
+    )
+    parser.add_argument(
+        "--pack",
+        dest="packs",
+        action="append",
+        default=[],
+        help="Optional modular clinical pack name or YAML path under ontology/packs/ (repeatable)",
     )
     parser.add_argument("--api-url", default=defaults["api_url"])
     parser.add_argument("--api-token", default=os.environ.get("AUTO_ONTOLOGY_API_TOKEN", ""))
@@ -601,26 +655,16 @@ def main() -> None:
     parser.add_argument("--run-probes", action="store_true")
     args = parser.parse_args()
 
-    pack = load_clinical_pack(args.spec)
-    headers: dict[str, str] = {}
-    if args.api_token:
-        headers["x-api-key"] = args.api_token
-
-    with httpx.Client(
-        base_url=args.api_url,
-        headers=headers,
-        timeout=120.0,
-        trust_env=not _is_local_url(args.api_url),
-    ) as client:
-        if not args.api_token:
-            sign_in_session(client, args.email, args.password)
-        receipt = apply_ontology(
-            client,
-            pack,
-            dry_run=args.dry_run,
-            run_probes=args.run_probes,
-        )
-
+    receipt = run_apply_ontology(
+        spec_path=args.spec,
+        extra_packs=args.packs or None,
+        api_url=args.api_url,
+        api_token=args.api_token,
+        email=args.email,
+        password=args.password,
+        dry_run=args.dry_run,
+        run_probes=args.run_probes,
+    )
     print(json.dumps(receipt, indent=2))
 
 

@@ -1,20 +1,31 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   AlertCircle,
   Award,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Copy,
+  EyeOff,
   FileCheck2,
+  Layers,
+  Lock,
   ShieldCheck,
   Sparkles,
+  Terminal,
 } from "lucide-react";
-import type { QuerySession } from "@/lib/types";
+import {
+  CANONICAL_GOVERNANCE_STATUS,
+  resolveZonesForNodes,
+} from "@/lib/sqlLineage";
+import type { GovernanceStatus, QuerySession } from "@/lib/types";
 
 interface Props {
   session: QuerySession;
+  governance?: GovernanceStatus;
 }
 
 async function sha256Hex(text: string): Promise<string> {
@@ -25,21 +36,63 @@ async function sha256Hex(text: string): Promise<string> {
     .join("");
 }
 
-export function ProvenancePane({ session }: Props) {
+export function ProvenancePane({
+  session,
+  governance = CANONICAL_GOVERNANCE_STATUS,
+}: Props) {
   const [downloading, setDownloading] = useState(false);
   const [lastHash, setLastHash] = useState<string | null>(null);
+  const [previewHash8, setPreviewHash8] = useState<string>("receipt");
+  const [copiedVerifyCmd, setCopiedVerifyCmd] = useState(false);
   const [expandedCards, setExpandedCards] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     setLastHash(null);
+    setCopiedVerifyCmd(false);
     setExpandedCards({});
-  }, [session.question, session.sql_code]);
+    let cancelled = false;
+    if (session.rows.length > 0 || session.sql_code) {
+      sha256Hex(JSON.stringify(session.rows))
+        .then((hex) => {
+          if (!cancelled) setPreviewHash8(hex.slice(0, 8));
+        })
+        .catch(() => {});
+    } else {
+      setPreviewHash8("receipt");
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [session.question, session.sql_code, session.rows]);
+
+  const touchedZoneNames = useMemo(
+    () => resolveZonesForNodes(session.join_graph.nodes, governance),
+    [session.join_graph.nodes, governance],
+  );
+
+  const activeZones = useMemo(
+    () => governance.zones.filter((z) => z.enabled),
+    [governance.zones],
+  );
+
+  const receiptFilename = `chartspec-attestation-${previewHash8}.json`;
+  const verifyCliCommand = `uv run chartspec verify-receipt ${receiptFilename} --reexecute`;
 
   const sqlAttributes = session.definitions_used.filter((d) => d.kind === "SQL Attribute");
   const termDefinitions = session.definitions_used.filter((d) => d.kind !== "SQL Attribute");
 
   const toggleExpand = (key: string) => {
     setExpandedCards((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
+
+  const handleCopyVerifyCmd = async () => {
+    try {
+      await navigator.clipboard.writeText(verifyCliCommand);
+      setCopiedVerifyCmd(true);
+      setTimeout(() => setCopiedVerifyCmd(false), 2000);
+    } catch {
+      // Clipboard API unavailable in restricted iframe contexts
+    }
   };
 
   const handleAttestation = async () => {
@@ -49,8 +102,11 @@ export function ProvenancePane({ session }: Props) {
         sha256Hex(JSON.stringify(session.rows)),
         sha256Hex(session.sql_code || ""),
       ]);
+      const filename = `chartspec-attestation-${resultHash.slice(0, 8)}.json`;
+      setPreviewHash8(resultHash.slice(0, 8));
+
       const receipt = {
-        schema_version: "chartspec-attestation-v1",
+        schema_version: "chartspec-attestation-v2",
         attested_at: new Date().toISOString(),
         mode: session.mode,
         question: session.question,
@@ -59,6 +115,7 @@ export function ProvenancePane({ session }: Props) {
         sql_code: session.sql_code,
         row_count: session.rows.length,
         result_sha256: resultHash,
+        rows: session.rows,
         join_graph: session.join_graph,
         definitions_used: session.definitions_used.map((d) => ({
           kind: d.kind,
@@ -67,6 +124,18 @@ export function ProvenancePane({ session }: Props) {
           grain: d.grain,
           certified: d.certified,
         })),
+        governance: {
+          source: governance.source,
+          execution_role: governance.execution_role,
+          default_transaction_read_only: governance.default_transaction_read_only,
+          pii_sample_values_withheld: governance.pii_sample_values_withheld,
+          pii_rules_active: governance.pii_rules_active,
+          pii_columns_withheld: governance.pii_columns_withheld,
+          active_zones: activeZones.map((z) => z.name),
+          query_zones: Array.from(touchedZoneNames),
+          governance_tags: governance.tags,
+          approved_phi_columns: [],
+        },
       };
       setLastHash(resultHash.slice(0, 12));
 
@@ -76,7 +145,7 @@ export function ProvenancePane({ session }: Props) {
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `chartspec-attestation-${resultHash.slice(0, 8)}.json`;
+      a.download = filename;
       a.click();
       URL.revokeObjectURL(url);
     } finally {
@@ -91,10 +160,10 @@ export function ProvenancePane({ session }: Props) {
           <ShieldCheck className="h-4 w-4 text-violet-600" />
           <div>
             <h2 className="text-sm font-semibold text-slate-900">
-              3. Certified Clinical Definitions
+              3. Governance & Clinical Provenance
             </h2>
             <p className="text-xs text-slate-500">
-              Ontology provenance & clinician attestation
+              Semantic zones, PHI policy & SHA-256 attestation
             </p>
           </div>
         </div>
@@ -109,7 +178,7 @@ export function ProvenancePane({ session }: Props) {
         </span>
       </div>
 
-      {/* Above-the-fold Cryptographic Attestation Receipt Bar */}
+      {/* Above-the-fold Cryptographic Attestation Receipt Bar + Verify CLI Pill */}
       <div className="border-b border-slate-100 bg-slate-50/90 px-4 py-3">
         <div className="mb-2 flex items-center justify-between text-[11px] text-slate-600">
           <span className="flex items-center gap-1 font-medium">
@@ -133,14 +202,106 @@ export function ProvenancePane({ session }: Props) {
           <FileCheck2 className="h-4 w-4 text-emerald-400" />
           {downloading
             ? "Signing SHA-256 Receipt..."
-            : "Download Auditable Attestation Receipt (SHA-256)"}
+            : "Download Auditable Attestation Receipt (v2)"}
         </button>
+
+        {/* One-Click Copyable CLI Verification Command */}
+        <div className="mt-2 flex items-center justify-between gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <Terminal className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+            <code
+              className="truncate font-mono text-[10px] text-slate-700"
+              title={verifyCliCommand}
+            >
+              {verifyCliCommand}
+            </code>
+          </div>
+          <button
+            type="button"
+            onClick={handleCopyVerifyCmd}
+            className="inline-flex shrink-0 items-center gap-1 rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 hover:bg-slate-100"
+            title="Copy offline + read-only re-execution verification command"
+          >
+            {copiedVerifyCmd ? (
+              <>
+                <Check className="h-3 w-3 text-emerald-600" />
+                <span className="text-emerald-700">Copied</span>
+              </>
+            ) : (
+              <>
+                <Copy className="h-3 w-3" />
+                <span>Copy</span>
+              </>
+            )}
+          </button>
+        </div>
 
         {lastHash && (
           <p className="mt-1.5 text-center font-mono text-[10px] font-medium text-emerald-700">
-            Signed receipt exported • result SHA-256: {lastHash}…
+            Signed v2 receipt exported • result SHA-256: {lastHash}…
           </p>
         )}
+      </div>
+
+      {/* Active Semantic Zones, PHI Withholding & chartspec_readonly Enforcement */}
+      <div className="border-b border-slate-100 bg-white px-4 py-3">
+        <div className="mb-1.5 flex items-center justify-between">
+          <span className="flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wide text-slate-600">
+            <Layers className="h-3 w-3 text-sky-600" />
+            Semantic Zones ({activeZones.length} Active)
+          </span>
+          <span className="text-[10px] font-medium text-slate-500">
+            {governance.source === "live_auto_ontology"
+              ? "Synced :3000"
+              : "Governance Spec"}
+          </span>
+        </div>
+
+        <div className="flex flex-wrap gap-1.5">
+          {governance.zones.map((zone) => {
+            const isTouched = touchedZoneNames.has(zone.name);
+            return (
+              <span
+                key={zone.name}
+                title={
+                  isTouched
+                    ? `${zone.name} (active & queried by current SQL)`
+                    : `${zone.name} (${zone.enabled ? "enabled" : "disabled"})`
+                }
+                className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[10px] font-semibold transition ${
+                  !zone.enabled
+                    ? "border-slate-200 bg-slate-100 text-slate-400 line-through"
+                    : isTouched
+                      ? "border-slate-800 bg-slate-900 text-white shadow-2xs"
+                      : "border-slate-200 bg-slate-50 text-slate-700"
+                }`}
+              >
+                <span
+                  className="h-2 w-2 shrink-0 rounded-full"
+                  style={{ backgroundColor: zone.color }}
+                />
+                <span>{zone.name}</span>
+              </span>
+            );
+          })}
+        </div>
+
+        <div className="mt-2 flex flex-wrap gap-1.5">
+          <span
+            className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50/80 px-2 py-0.5 text-[10px] font-semibold text-emerald-800"
+            title={`Sample values & pgvector embeddings withheld on: ${governance.pii_columns_withheld.join(", ")}`}
+          >
+            <EyeOff className="h-3 w-3 text-emerald-700" />
+            PHI Withheld ({governance.pii_rules_active} PII rules active)
+          </span>
+          <span
+            className="inline-flex items-center gap-1 rounded-md border border-sky-200 bg-sky-50/80 px-2 py-0.5 font-mono text-[10px] font-semibold text-sky-900"
+            title="PostgreSQL role enforced with SELECT-only privileges and default_transaction_read_only = on"
+          >
+            <Lock className="h-3 w-3 text-sky-700" />
+            {governance.execution_role}
+          </span>
+        </div>
       </div>
 
       <div className="flex-1 space-y-3 overflow-auto p-4">

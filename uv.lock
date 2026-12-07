@@ -45,7 +45,7 @@ wheels = [
 [[package]]
 name = "chartspec"
 version = "0.1.0"
-source = { virtual = "." }
+source = { editable = "." }
 dependencies = [
     { name = "fastapi" },
     { name = "httpx" },

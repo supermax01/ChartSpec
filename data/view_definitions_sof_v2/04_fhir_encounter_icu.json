@@ -1,0 +1,58 @@
+{
+  "resourceType": "ViewDefinition",
+  "url": "https://chartspec.org/fhir/ViewDefinition/fhir_encounter_icu",
+  "name": "fhir_encounter_icu",
+  "title": "MIMIC-IV FHIR R4 ICU Encounter View",
+  "status": "active",
+  "description": "FHIR R4 ICU Encounter bridged to mimiciv_icu.icustays via mimic_stay_id.",
+  "fhirVersion": ["4.0.1"],
+  "resource": "Encounter",
+  "where": [
+    {
+      "path": "identifier.where(system='http://mimic.mit.edu/fhir/mimic/identifier/encounter-icu').exists()",
+      "description": "Select ICU stays (MimicEncounterICU profile)"
+    }
+  ],
+  "select": [
+    {
+      "column": [
+        {
+          "name": "fhir_id",
+          "path": "getResourceKey()",
+          "type": "id",
+          "description": "FHIR ICU Encounter UUID"
+        },
+        {
+          "name": "patient_fhir_id",
+          "path": "subject.getReferenceKey(Patient)",
+          "type": "id",
+          "description": "FHIR Patient UUID"
+        },
+        {
+          "name": "part_of_encounter_fhir_id",
+          "path": "partOf.getReferenceKey(Encounter)",
+          "type": "id",
+          "description": "Parent hospital FHIR Encounter UUID"
+        },
+        {
+          "name": "mimic_stay_id",
+          "path": "identifier.where(system='http://mimic.mit.edu/fhir/mimic/identifier/encounter-icu').first().value",
+          "type": "integer",
+          "description": "MIMIC-IV ICU stay_id"
+        },
+        {
+          "name": "period_start",
+          "path": "period.start",
+          "type": "dateTime",
+          "description": "ICU encounter start timestamp"
+        },
+        {
+          "name": "period_end",
+          "path": "period.end",
+          "type": "dateTime",
+          "description": "ICU encounter end timestamp"
+        }
+      ]
+    }
+  ]
+}

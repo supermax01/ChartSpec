@@ -1,4 +1,4 @@
-.PHONY: bootstrap up down logs seed profile export-preview verify-gold apply-ontology export-ontology eval-smoke eval drift mcp ui-dev ui-build ui-docker test lint check-compose
+.PHONY: bootstrap up down logs doctor seed profile export-preview verify-gold apply-ontology apply-sepsis3 governance export-ontology compile-fhir contracts drift verify-receipt eval-smoke eval ui-fixtures mcp ui-dev ui-build ui-docker test lint check-compose
 
 bootstrap:
 	./scripts/bootstrap_upstream.sh
@@ -12,32 +12,54 @@ down:
 logs:
 	docker compose logs -f --tail=100
 
+doctor:
+	uv run chartspec doctor
+
 seed:
-	uv run python scripts/seed_clinical_db.py --drop
+	uv run chartspec seed --drop
 
 profile:
 	uv run python scripts/profile_demo_cohort.py
 
 export-preview:
-	uv run python scripts/export_ontology_artifacts.py --offline-preview
+	uv run chartspec export --offline-preview
 
 verify-gold:
-	uv run python -m chartspec.eval.verify_gold_sql
+	uv run python -m chartspec.eval.verify_gold_sql --no-write
 
 apply-ontology:
-	uv run python scripts/apply_clinical_ontology.py --run-probes
+	uv run chartspec apply --run-probes
+
+apply-sepsis3:
+	uv run chartspec apply --pack sepsis3_sofa --run-probes
+
+governance:
+	uv run chartspec governance --ensure-readonly-role
 
 export-ontology:
-	uv run python scripts/export_ontology_artifacts.py
+	uv run chartspec export
+
+compile-fhir:
+	uv run chartspec compile-fhir
+
+contracts:
+	uv run chartspec drift --check-contracts
+
+drift:
+	uv run chartspec drift --check-live-db --check-contracts
+
+verify-receipt:
+	@test -n "$(RECEIPT)" || (echo "Usage: make verify-receipt RECEIPT=path/to/chartspec-attestation.json" && exit 1)
+	uv run chartspec verify-receipt "$(RECEIPT)" --reexecute
+
+ui-fixtures:
+	uv run python scripts/generate_ui_demo_fixtures.py
 
 eval-smoke:
 	./scripts/run_three_arm_eval.sh --smoke
 
 eval:
 	./scripts/run_three_arm_eval.sh
-
-drift:
-	uv run python scripts/check_ontology_drift.py --check-live-db
 
 mcp:
 	./scripts/run_mcp.sh

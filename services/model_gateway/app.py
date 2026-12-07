@@ -1,4 +1,4 @@
-"""Local OpenAI + Claude model gateway for NVIDIA Auto Ontology.
+"""Local OpenAI + Claude + optional Gemini model gateway for NVIDIA Auto Ontology.
 
 Provides:
 - /v1/chat/completions:
@@ -7,6 +7,10 @@ Provides:
     output_config.effort (default "medium"), automatic ephemeral prompt caching
     (system, tools, and conversation prefix), tool_use/tool_result round-trip,
     and true incremental OpenAI SSE streaming.
+  - Gemini models (optional) -> translated to native Google Gemini
+    /v1beta/models/{model}:generateContent & :streamGenerateContent?alt=sse
+    with systemInstruction, functionDeclarations/functionCall/functionResponse,
+    thought filtering, and true incremental OpenAI SSE streaming.
 - /v1/embeddings: injects OpenAI dimensions=2048 to match pgvector halfvec(2048)
   with an in-memory SHA-256 LRU embedding cache.
 - /v1/rerank, /v1/reranking, /v1/ranking: cosine-similarity rerank shim over cached embeddings
@@ -34,8 +38,10 @@ class Settings(BaseSettings):
 
     openai_api_key: str = ""
     anthropic_api_key: str = ""
+    gemini_api_key: str = ""
     openai_base_url: str = "https://api.openai.com/v1"
     anthropic_base_url: str = "https://api.anthropic.com/v1"
+    gemini_base_url: str = "https://generativelanguage.googleapis.com/v1beta"
     openai_embed_model: str = "text-embedding-3-large"
     embed_dimensions: int = 2048
     anthropic_reasoning_effort: str = "medium"
@@ -49,6 +55,7 @@ class Settings(BaseSettings):
 _PLACEHOLDER_KEY_MARKERS = (
     "your-openai-key",
     "your-anthropic-key",
+    "your-gemini-key",
     "your-api-key",
     "your-key-here",
     "placeholder",
@@ -115,6 +122,19 @@ def _is_claude_model(model: str) -> bool:
 def _normalize_claude_model(model: str) -> str:
     stripped = model.strip()
     for prefix in ("aws/anthropic/", "azure/anthropic/", "anthropic/", "openai/"):
+        if stripped.lower().startswith(prefix):
+            return stripped[len(prefix) :]
+    return stripped
+
+
+def _is_gemini_model(model: str) -> bool:
+    lower = model.strip().lower()
+    return lower.startswith(("gemini-", "gemini/", "google/gemini-", "models/gemini-"))
+
+
+def _normalize_gemini_model(model: str) -> str:
+    stripped = model.strip()
+    for prefix in ("google/", "models/", "gemini/"):
         if stripped.lower().startswith(prefix):
             return stripped[len(prefix) :]
     return stripped
@@ -645,6 +665,387 @@ async def _translate_anthropic_sse_stream(
         await resp.aclose()
 
 
+_GEMINI_UNSUPPORTED_SCHEMA_KEYS = {
+    "$schema",
+    "additionalProperties",
+    "additional_properties",
+    "default",
+    "title",
+}
+
+
+def _sanitize_gemini_schema(schema: Any) -> Any:
+    if isinstance(schema, dict):
+        cleaned: dict[str, Any] = {}
+        for k, v in schema.items():
+            if k in _GEMINI_UNSUPPORTED_SCHEMA_KEYS:
+                continue
+            cleaned[k] = _sanitize_gemini_schema(v)
+        return cleaned
+    if isinstance(schema, list):
+        return [_sanitize_gemini_schema(item) for item in schema]
+    return schema
+
+
+def _merge_consecutive_gemini_contents(
+    contents: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    merged: list[dict[str, Any]] = []
+    for entry in contents:
+        role = entry["role"]
+        parts = list(entry.get("parts") or [])
+        if merged and merged[-1]["role"] == role:
+            merged[-1]["parts"] = [*merged[-1]["parts"], *parts]
+        else:
+            merged.append({"role": role, "parts": parts})
+    return merged
+
+
+def _openai_to_gemini_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    system_parts: list[str] = []
+    raw_contents: list[dict[str, Any]] = []
+    tool_name_by_id: dict[str, str] = {}
+
+    for msg in payload.get("messages") or []:
+        if not isinstance(msg, dict):
+            continue
+        role = str(msg.get("role") or "")
+        if role in {"system", "developer"}:
+            txt = _extract_text_content(msg.get("content"))
+            if txt:
+                system_parts.append(txt)
+        elif role == "user":
+            txt = _extract_text_content(msg.get("content"))
+            raw_contents.append({"role": "user", "parts": [{"text": txt or " "}]})
+        elif role == "assistant":
+            parts: list[dict[str, Any]] = []
+            txt = _extract_text_content(msg.get("content"))
+            if txt:
+                parts.append({"text": txt})
+            for tc in msg.get("tool_calls") or []:
+                if not isinstance(tc, dict):
+                    continue
+                tc_id = str(tc.get("id") or "")
+                fn = tc.get("function") or {}
+                fn_name = str(fn.get("name") or "")
+                if tc_id and fn_name:
+                    tool_name_by_id[tc_id] = fn_name
+                parts.append(
+                    {
+                        "functionCall": {
+                            "name": fn_name,
+                            "args": _safe_json_object(fn.get("arguments")),
+                        }
+                    }
+                )
+            if parts:
+                raw_contents.append({"role": "model", "parts": parts})
+        elif role == "tool":
+            tool_id = str(msg.get("tool_call_id") or "")
+            fn_name = str(msg.get("name") or tool_name_by_id.get(tool_id) or "tool_result")
+            raw_txt = _extract_text_content(msg.get("content"))
+            parsed_obj = (
+                _safe_json_object(raw_txt) if raw_txt.strip().startswith("{") else {}
+            )
+            resp_obj = parsed_obj if parsed_obj else {"result": raw_txt}
+            raw_contents.append(
+                {
+                    "role": "user",
+                    "parts": [
+                        {
+                            "functionResponse": {
+                                "name": fn_name,
+                                "response": resp_obj,
+                            }
+                        }
+                    ],
+                }
+            )
+
+    response_format = payload.get("response_format")
+    is_json_mode = (
+        isinstance(response_format, dict) and response_format.get("type") == "json_object"
+    )
+    if is_json_mode:
+        system_parts.append("Respond with valid JSON only.")
+
+    system_text = "\n\n".join(p for p in system_parts if p).strip()
+    merged_contents = _merge_consecutive_gemini_contents(raw_contents)
+    if not merged_contents:
+        merged_contents = [{"role": "user", "parts": [{"text": system_text or " "}]}]
+        system_text = ""
+
+    body: dict[str, Any] = {"contents": merged_contents}
+    if system_text:
+        body["systemInstruction"] = {"parts": [{"text": system_text}]}
+
+    gen_cfg: dict[str, Any] = {}
+    raw_max = payload.get("max_completion_tokens") or payload.get("max_tokens")
+    if raw_max is not None:
+        gen_cfg["maxOutputTokens"] = int(raw_max)
+    if payload.get("temperature") is not None:
+        gen_cfg["temperature"] = float(payload["temperature"])
+    if payload.get("top_p") is not None:
+        gen_cfg["topP"] = float(payload["top_p"])
+    stop = payload.get("stop")
+    if isinstance(stop, str) and stop:
+        gen_cfg["stopSequences"] = [stop]
+    elif isinstance(stop, list) and stop:
+        gen_cfg["stopSequences"] = [str(s) for s in stop if str(s)]
+    if is_json_mode:
+        gen_cfg["responseMimeType"] = "application/json"
+    if gen_cfg:
+        body["generationConfig"] = gen_cfg
+
+    raw_tools = payload.get("tools") or []
+    tool_choice = payload.get("tool_choice")
+    if raw_tools:
+        fn_decls: list[dict[str, Any]] = []
+        for t in raw_tools:
+            if not isinstance(t, dict):
+                continue
+            fn = t.get("function") if t.get("type") == "function" else t
+            if not isinstance(fn, dict) or not fn.get("name"):
+                continue
+            params = _sanitize_gemini_schema(
+                fn.get("parameters") or {"type": "object", "properties": {}}
+            )
+            fn_decls.append(
+                {
+                    "name": str(fn["name"]),
+                    "description": str(fn.get("description") or ""),
+                    "parameters": params,
+                }
+            )
+        if fn_decls:
+            body["tools"] = [{"functionDeclarations": fn_decls}]
+            if tool_choice == "none":
+                body["toolConfig"] = {"functionCallingConfig": {"mode": "NONE"}}
+            elif tool_choice == "auto":
+                body["toolConfig"] = {"functionCallingConfig": {"mode": "AUTO"}}
+            elif tool_choice == "required":
+                body["toolConfig"] = {"functionCallingConfig": {"mode": "ANY"}}
+            elif isinstance(tool_choice, dict) and isinstance(
+                tool_choice.get("function"), dict
+            ):
+                chosen_name = str(tool_choice["function"].get("name") or "")
+                if chosen_name:
+                    body["toolConfig"] = {
+                        "functionCallingConfig": {
+                            "mode": "ANY",
+                            "allowedFunctionNames": [chosen_name],
+                        }
+                    }
+
+    return body
+
+
+def _gemini_to_openai_response(
+    gem_data: dict[str, Any],
+    *,
+    requested_model: str,
+) -> dict[str, Any]:
+    candidates = gem_data.get("candidates") or []
+    cand = candidates[0] if candidates and isinstance(candidates[0], dict) else {}
+    content_obj = cand.get("content") or {}
+    parts = content_obj.get("parts") or [] if isinstance(content_obj, dict) else []
+
+    text_parts: list[str] = []
+    tool_calls: list[dict[str, Any]] = []
+    for part in parts:
+        if not isinstance(part, dict) or part.get("thought") is True:
+            continue
+        fc = part.get("functionCall")
+        if isinstance(fc, dict):
+            tool_calls.append(
+                {
+                    "id": str(fc.get("id") or f"call_{uuid.uuid4().hex[:12]}"),
+                    "type": "function",
+                    "function": {
+                        "name": str(fc.get("name") or ""),
+                        "arguments": json.dumps(fc.get("args") or {}),
+                    },
+                }
+            )
+        elif "text" in part:
+            text_parts.append(str(part.get("text") or ""))
+
+    gem_finish = str(cand.get("finishReason") or "STOP").upper()
+    if tool_calls:
+        finish_reason = "tool_calls"
+    elif gem_finish == "MAX_TOKENS":
+        finish_reason = "length"
+    else:
+        finish_reason = "stop"
+
+    message: dict[str, Any] = {
+        "role": "assistant",
+        "content": "\n".join(text_parts) if text_parts else (None if tool_calls else ""),
+    }
+    if tool_calls:
+        message["tool_calls"] = tool_calls
+
+    usage = gem_data.get("usageMetadata") or {}
+    in_tok = int(usage.get("promptTokenCount") or 0)
+    out_tok = int(usage.get("candidatesTokenCount") or 0)
+    total_tok = int(usage.get("totalTokenCount") or (in_tok + out_tok))
+    cached_tok = int(usage.get("cachedContentTokenCount") or 0)
+
+    return {
+        "id": str(gem_data.get("responseId") or f"chatcmpl-{uuid.uuid4().hex[:12]}"),
+        "object": "chat.completion",
+        "created": int(time.time()),
+        "model": requested_model,
+        "choices": [
+            {
+                "index": 0,
+                "message": message,
+                "finish_reason": finish_reason,
+            }
+        ],
+        "usage": {
+            "prompt_tokens": in_tok,
+            "completion_tokens": out_tok,
+            "total_tokens": total_tok,
+            "prompt_tokens_details": {
+                "cached_tokens": cached_tok,
+            },
+        },
+    }
+
+
+async def _translate_gemini_sse_stream(
+    resp: httpx.Response,
+    *,
+    requested_model: str,
+    include_usage: bool = False,
+):
+    """Incrementally translate native Google Gemini SSE events into OpenAI SSE chunks."""
+    cid = f"chatcmpl-{uuid.uuid4().hex[:12]}"
+    created = int(time.time())
+    gem_finish = "STOP"
+    saw_tool_calls = False
+    emitted_role = False
+    next_tool_idx = 0
+
+    in_tok = 0
+    out_tok = 0
+    total_tok = 0
+    cached_tok = 0
+
+    try:
+        async for raw_line in resp.aiter_lines():
+            line = raw_line.strip()
+            if not line or not line.startswith("data:"):
+                continue
+            data_str = line[len("data:") :].strip()
+            if not data_str or data_str == "[DONE]":
+                continue
+            try:
+                evt = json.loads(data_str)
+            except Exception:
+                continue
+            if not isinstance(evt, dict):
+                continue
+
+            if evt.get("responseId"):
+                cid = str(evt["responseId"])
+
+            usage = evt.get("usageMetadata")
+            if isinstance(usage, dict):
+                if usage.get("promptTokenCount") is not None:
+                    in_tok = int(usage["promptTokenCount"])
+                if usage.get("candidatesTokenCount") is not None:
+                    out_tok = int(usage["candidatesTokenCount"])
+                if usage.get("totalTokenCount") is not None:
+                    total_tok = int(usage["totalTokenCount"])
+                if usage.get("cachedContentTokenCount") is not None:
+                    cached_tok = int(usage["cachedContentTokenCount"])
+
+            if not emitted_role:
+                emitted_role = True
+                yield _format_oai_sse_chunk(
+                    cid=cid,
+                    created=created,
+                    model=requested_model,
+                    delta={"role": "assistant"},
+                )
+
+            candidates = evt.get("candidates") or []
+            cand = candidates[0] if candidates and isinstance(candidates[0], dict) else {}
+            if cand.get("finishReason"):
+                gem_finish = str(cand["finishReason"]).upper()
+
+            content_obj = cand.get("content") or {}
+            parts = content_obj.get("parts") or [] if isinstance(content_obj, dict) else []
+            for part in parts:
+                if not isinstance(part, dict) or part.get("thought") is True:
+                    continue
+                fc = part.get("functionCall")
+                if isinstance(fc, dict):
+                    t_idx = next_tool_idx
+                    next_tool_idx += 1
+                    saw_tool_calls = True
+                    yield _format_oai_sse_chunk(
+                        cid=cid,
+                        created=created,
+                        model=requested_model,
+                        delta={
+                            "tool_calls": [
+                                {
+                                    "index": t_idx,
+                                    "id": str(
+                                        fc.get("id") or f"call_{uuid.uuid4().hex[:12]}"
+                                    ),
+                                    "type": "function",
+                                    "function": {
+                                        "name": str(fc.get("name") or ""),
+                                        "arguments": json.dumps(fc.get("args") or {}),
+                                    },
+                                }
+                            ]
+                        },
+                    )
+                elif "text" in part:
+                    txt = str(part.get("text") or "")
+                    if txt:
+                        yield _format_oai_sse_chunk(
+                            cid=cid,
+                            created=created,
+                            model=requested_model,
+                            delta={"content": txt},
+                        )
+
+        if saw_tool_calls:
+            finish_reason = "tool_calls"
+        elif gem_finish == "MAX_TOKENS":
+            finish_reason = "length"
+        else:
+            finish_reason = "stop"
+
+        usage_obj = (
+            {
+                "prompt_tokens": in_tok,
+                "completion_tokens": out_tok,
+                "total_tokens": total_tok or (in_tok + out_tok),
+                "prompt_tokens_details": {"cached_tokens": cached_tok},
+            }
+            if include_usage
+            else None
+        )
+        yield _format_oai_sse_chunk(
+            cid=cid,
+            created=created,
+            model=requested_model,
+            delta={},
+            finish_reason=finish_reason,
+            usage=usage_obj,
+        )
+        yield b"data: [DONE]\n\n"
+    finally:
+        await resp.aclose()
+
+
 async def _embed_with_openai(
     client: httpx.AsyncClient,
     settings: Settings,
@@ -763,6 +1164,7 @@ def create_app(
             "anthropic_reasoning_effort": cfg.anthropic_reasoning_effort,
             "openai_configured": _is_valid_api_key(cfg.openai_api_key),
             "anthropic_configured": _is_valid_api_key(cfg.anthropic_api_key),
+            "gemini_configured": _is_valid_api_key(cfg.gemini_api_key),
         }
 
     @application.post("/v1/embeddings")
@@ -969,6 +1371,80 @@ def create_app(
                     media_type=resp.headers.get("content-type", "application/json"),
                 )
             oai_resp = _anthropic_to_openai_response(resp.json(), requested_model=model)
+            return JSONResponse(oai_resp)
+
+        if _is_gemini_model(model):
+            if not _is_valid_api_key(cfg.gemini_api_key):
+                raise HTTPException(
+                    status_code=500,
+                    detail=(
+                        "GEMINI_API_KEY is not configured or still set to placeholder "
+                        "in model-gateway."
+                    ),
+                )
+            norm_gem_model = _normalize_gemini_model(model)
+            base_gem = cfg.gemini_base_url.rstrip("/")
+            headers = {
+                "x-goog-api-key": cfg.gemini_api_key,
+                "Content-Type": "application/json",
+            }
+            gem_body = _openai_to_gemini_payload(payload)
+            if payload.get("stream"):
+                stream_url = f"{base_gem}/models/{norm_gem_model}:streamGenerateContent?alt=sse"
+                req = client.build_request("POST", stream_url, json=gem_body, headers=headers)
+                resp = await client.send(req, stream=True)
+                if resp.status_code >= 400:
+                    body_bytes = await resp.aread()
+                    await resp.aclose()
+                    return Response(
+                        content=body_bytes,
+                        status_code=resp.status_code,
+                        media_type=resp.headers.get("content-type", "application/json"),
+                    )
+
+                ctype = resp.headers.get("content-type", "").lower()
+                if "text/event-stream" in ctype:
+                    stream_opts = payload.get("stream_options") or {}
+                    include_usage = bool(
+                        isinstance(stream_opts, dict) and stream_opts.get("include_usage")
+                    )
+                    return StreamingResponse(
+                        _translate_gemini_sse_stream(
+                            resp,
+                            requested_model=model,
+                            include_usage=include_usage,
+                        ),
+                        status_code=200,
+                        media_type="text/event-stream",
+                    )
+
+                raw_bytes = await resp.aread()
+                await resp.aclose()
+                oai_resp = _gemini_to_openai_response(
+                    json.loads(raw_bytes.decode("utf-8")),
+                    requested_model=model,
+                )
+                chunks = _openai_response_to_sse_bytes(oai_resp)
+
+                async def iter_translated_gemini_sse():
+                    for c in chunks:
+                        yield c
+
+                return StreamingResponse(
+                    iter_translated_gemini_sse(),
+                    status_code=200,
+                    media_type="text/event-stream",
+                )
+
+            url = f"{base_gem}/models/{norm_gem_model}:generateContent"
+            resp = await client.post(url, json=gem_body, headers=headers)
+            if resp.status_code >= 400:
+                return Response(
+                    content=resp.content,
+                    status_code=resp.status_code,
+                    media_type=resp.headers.get("content-type", "application/json"),
+                )
+            oai_resp = _gemini_to_openai_response(resp.json(), requested_model=model)
             return JSONResponse(oai_resp)
 
         if not _is_valid_api_key(cfg.openai_api_key):

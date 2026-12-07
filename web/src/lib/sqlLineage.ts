@@ -2,11 +2,13 @@ import demoData from "@/data/demoPresets.json";
 import type {
   ChartSpec,
   ClinicalDefinition,
+  GovernanceStatus,
   JoinGraphEdge,
   JoinGraphNode,
   OntologyCatalog,
   OntologyCatalogAttribute,
   OntologyCatalogTerm,
+  SemanticZoneInfo,
 } from "./types";
 
 const SQL_RESERVED_ALIAS_STOPWORDS = new Set([
@@ -433,13 +435,126 @@ export const CANONICAL_SQL_ATTRIBUTES: OntologyCatalogAttribute[] = [
     description:
       "First-24h weight-normalized true urine output (mL/kg/hr) per ICU stay: sums canonical 12 MIT-LCP urine outputevents itemids (subtracting GU irrigant 227488) via LEFT JOIN + COALESCE(..., 0) so anuric stays are retained, divided by (Admission Weight Kg itemid 226512 * 24.0).",
   },
+  {
+    name: "first_24h_sofa_score_breakdown",
+    term_name: "ICU Stay",
+    table: "mimiciv_icu.icustays",
+    grain: "1 row per stay_id",
+    certified: true,
+    description:
+      "Full 6-organ first-24h SOFA score breakdown per ICU stay (140 unique stay_ids): Respiration (PaO2 50821 / FiO2 223835 with Pandharipande SpO2 <= 97% fallback + vent 225792/225794), Coagulation (Platelets 51265), Liver (Bilirubin 50885), Cardiovascular (MAP 1..300 mmHg + NEE vasopressors), CNS (GCS 220739+223900+223901), and Renal (Creatinine 50912 + MIT-LCP 24h urine output).",
+  },
+  {
+    name: "sepsis3_suspected_infection_onset",
+    term_name: "ICU Stay",
+    table: "mimiciv_icu.icustays",
+    grain: "1 row per stay_id",
+    certified: true,
+    description:
+      "Seymour et al. (JAMA 2016) Sepsis-3 suspected infection onset per ICU stay (89/140 positive): pairs systemic IV/PO antimicrobials with microbiologyevents specimen collection within the [-24h, +72h] window.",
+  },
+  {
+    name: "sepsis3_physiological_vs_icd_cohort",
+    term_name: "ICU Stay",
+    table: "mimiciv_icu.icustays",
+    grain: "1 row per stay_id",
+    certified: true,
+    description:
+      "Compares physiological Sepsis-3 criteria (suspected infection + first-24h 6-organ SOFA >= 2; 83 ICU stays) against administrative ICD-coded sepsis (26 ICU stays), isolating 59 under-coded Sepsis-3 stays missed by billing codes.",
+  },
 ];
+
+export const CANONICAL_SEMANTIC_ZONES: SemanticZoneInfo[] = [
+  {
+    name: "ICU Clinical Core",
+    color: "#0ea5e9",
+    enabled: true,
+    items_count: 12,
+    schemas: ["mimiciv_icu"],
+    tables: [
+      "mimiciv_hosp.patients",
+      "mimiciv_hosp.labevents",
+      "mimiciv_hosp.d_labitems",
+      "mimiciv_hosp.microbiologyevents",
+      "mimiciv_hosp.prescriptions",
+      "mimiciv_hosp.emar",
+      "mimiciv_hosp.emar_detail",
+      "mimiciv_hosp.pharmacy",
+      "mimiciv_hosp.poe",
+      "mimiciv_hosp.poe_detail",
+      "mimiciv_hosp.omr",
+    ],
+  },
+  {
+    name: "FHIR R4 Interoperability",
+    color: "#8b5cf6",
+    enabled: true,
+    items_count: 1,
+    schemas: ["fhir_r4"],
+    tables: [],
+  },
+  {
+    name: "Hospital Administrative & Billing",
+    color: "#f97316",
+    enabled: true,
+    items_count: 11,
+    schemas: [],
+    tables: [
+      "mimiciv_hosp.admissions",
+      "mimiciv_hosp.diagnoses_icd",
+      "mimiciv_hosp.d_icd_diagnoses",
+      "mimiciv_hosp.drgcodes",
+      "mimiciv_hosp.hcpcsevents",
+      "mimiciv_hosp.d_hcpcs",
+      "mimiciv_hosp.procedures_icd",
+      "mimiciv_hosp.d_icd_procedures",
+      "mimiciv_hosp.services",
+      "mimiciv_hosp.transfers",
+      "mimiciv_hosp.provider",
+    ],
+  },
+];
+
+export const CANONICAL_GOVERNANCE_STATUS: GovernanceStatus = {
+  source: "verified_local_spec",
+  zones: CANONICAL_SEMANTIC_ZONES,
+  tags: ["PII", "PHI-Quasi-Identifier", "Clinician-Certified", "FHIR-Bridge"],
+  pii_rules_active: 3,
+  pii_sample_values_withheld: true,
+  pii_columns_withheld: [
+    "mimiciv_hosp.patients.dod",
+    "mimiciv_hosp.admissions.deathtime",
+    "fhir_r4.fhir_patient.birth_date",
+  ],
+  execution_role: "chartspec_readonly",
+  default_transaction_read_only: true,
+};
+
+export function resolveZonesForNodes(
+  nodes: JoinGraphNode[],
+  governance: GovernanceStatus = CANONICAL_GOVERNANCE_STATUS,
+): Set<string> {
+  const touched = new Set<string>();
+  for (const node of nodes) {
+    const schemaLower = node.schema.toLowerCase();
+    const fqLower = `${node.schema}.${node.table}`.toLowerCase();
+    for (const zone of governance.zones) {
+      const matchesSchema = zone.schemas.some((s) => s.toLowerCase() === schemaLower);
+      const matchesTable = zone.tables.some((t) => t.toLowerCase() === fqLower);
+      if (matchesSchema || matchesTable) {
+        touched.add(zone.name);
+      }
+    }
+  }
+  return touched;
+}
 
 export const DEFAULT_ONTOLOGY_CATALOG: OntologyCatalog = {
   source: "verified_local_pack",
   ontology_sha256: String(demoData.ontology_sha256 || "verified-local-pack"),
   terms: CANONICAL_TERMS,
   sql_attributes: CANONICAL_SQL_ATTRIBUTES,
+  governance: CANONICAL_GOVERNANCE_STATUS,
 };
 
 const UNIQUE_KEY_BY_TABLE: Record<string, Set<string>> = {
@@ -802,6 +917,31 @@ function detectMatchingSqlAttributes(
     lower.includes("24")
   ) {
     addIfPresent("first_24h_weight_normalized_urine_output_ml_kg_hr");
+  }
+  if (
+    referencedTables.has("mimiciv_icu.chartevents") &&
+    referencedTables.has("mimiciv_hosp.labevents") &&
+    lower.includes("223835") &&
+    lower.includes("51265") &&
+    lower.includes("50885")
+  ) {
+    addIfPresent("first_24h_sofa_score_breakdown");
+  }
+  if (
+    referencedTables.has("mimiciv_hosp.microbiologyevents") &&
+    (referencedTables.has("mimiciv_icu.inputevents") ||
+      referencedTables.has("mimiciv_hosp.prescriptions")) &&
+    lower.includes("72 hour") &&
+    lower.includes("24 hour")
+  ) {
+    addIfPresent("sepsis3_suspected_infection_onset");
+  }
+  if (
+    referencedTables.has("mimiciv_hosp.diagnoses_icd") &&
+    (lower.includes("sofa") || lower.includes("223835")) &&
+    (lower.includes("sepsis3") || lower.includes("undercoded") || lower.includes(">= 2"))
+  ) {
+    addIfPresent("sepsis3_physiological_vs_icd_cohort");
   }
 
   return Array.from(matched.values());

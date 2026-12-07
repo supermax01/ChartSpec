@@ -645,7 +645,7 @@ data_layer:
           type: date
           sample_values: []
           is_nullable: true
-          is_unique: true
+          is_unique: false
         - id: 44e789dc-0add-4e6e-a5d3-983a1d30b825
           name: race
           description: US Core Race text ('White', 'Black or African American', 'unknown',
@@ -756,7 +756,7 @@ data_layer:
           type: timestamp without time zone
           sample_values: []
           is_nullable: true
-          is_unique: true
+          is_unique: false
         - id: 438f4cbd-743f-40c0-80ad-4c478ae5fb11
           name: admission_type
           description: Category of the admission, such as emergency, urgent, observation,
@@ -2444,7 +2444,7 @@ data_layer:
           type: date
           sample_values: []
           is_nullable: true
-          is_unique: true
+          is_unique: false
       - id: 42b6308a-beec-4311-9c79-f4ae6be44d08
         name: pharmacy
         description: ''
@@ -7276,6 +7276,168 @@ semantic_layer:
       - 83ae8048-1565-4647-b68e-150bff2390ce
       - e807387f-19bf-409b-9aeb-c9d9028ff4a4
       term_id: b80ab580-cd50-4b82-a6f5-fb033b15be9d
+    - id: 1bfbeffb-9e82-4423-a988-35b08e2bb48a
+      name: first_24h_sofa_score_breakdown
+      description: 'Full 6-organ first-24h Sequential Organ Failure Assessment (SOFA)
+        score breakdown per ICU stay (140 unique stay_ids): Respiration (PaO2 50821
+        / FiO2 223835 with Pandharipande 2009 SpO2 220277 <= 97% fallback, normalizing
+        FiO2 21..100 -> 0.21..1.0 and requiring Invasive/NIV ventilation 225792/225794
+        for 3-4 pts), Coagulation (Platelets 51265), Liver (Total Bilirubin 50885),
+        Cardiovascular (artifact-filtered MAP 220052/220181 1..300 mmHg + Dopamine
+        221662, Dobutamine 221653, Epinephrine 221289, Norepinephrine 221906, and
+        NEE-converted Phenylephrine 221749 * 0.1 and Vasopressin 222315 (rate/60)*2.5),
+        CNS (summed GCS Eye 220739 + Verbal 223900 + Motor 223901 per timestamp),
+        and Renal (GREATEST of Creatinine 50912 and canonical MIT-LCP 24h urine output
+        subtracting GU irrigant 227488 when LOS >= 0.9d).'
+      sql: "WITH fio2_24h AS (\n    SELECT i.stay_id,\n           MAX(\n         \
+        \      CASE\n                   WHEN ce.valuenum > 1.0 THEN ce.valuenum /\
+        \ 100.0\n                   ELSE ce.valuenum\n               END\n       \
+        \    ) AS max_fio2\n    FROM mimiciv_icu.icustays i\n    JOIN mimiciv_icu.chartevents\
+        \ ce\n      ON i.stay_id = ce.stay_id\n     AND ce.itemid = 223835\n     AND\
+        \ ce.valuenum > 0\n     AND ce.valuenum <= 100\n     AND ce.charttime >= i.intime\n\
+        \     AND ce.charttime < i.intime + INTERVAL '24 hours'\n    GROUP BY i.stay_id\n\
+        ),\nvent_24h AS (\n    SELECT DISTINCT i.stay_id\n    FROM mimiciv_icu.icustays\
+        \ i\n    JOIN mimiciv_icu.procedureevents pe\n      ON i.stay_id = pe.stay_id\n\
+        \     AND pe.itemid IN (225792, 225794)\n     AND pe.starttime < i.intime\
+        \ + INTERVAL '24 hours'\n     AND COALESCE(pe.endtime, pe.starttime) >= i.intime\n\
+        ),\npao2_24h AS (\n    SELECT i.stay_id,\n           MIN(le.valuenum) AS min_pao2\n\
+        \    FROM mimiciv_icu.icustays i\n    JOIN mimiciv_hosp.labevents le\n   \
+        \   ON i.subject_id = le.subject_id\n     AND le.itemid = 50821\n     AND\
+        \ le.valuenum > 0\n     AND le.charttime >= i.intime - INTERVAL '6 hours'\n\
+        \     AND le.charttime < i.intime + INTERVAL '24 hours'\n    GROUP BY i.stay_id\n\
+        ),\nspo2_24h AS (\n    SELECT i.stay_id,\n           MIN(ce.valuenum) AS min_spo2\n\
+        \    FROM mimiciv_icu.icustays i\n    JOIN mimiciv_icu.chartevents ce\n  \
+        \    ON i.stay_id = ce.stay_id\n     AND ce.itemid = 220277\n     AND ce.valuenum\
+        \ > 0\n     AND ce.valuenum <= 97\n     AND ce.charttime >= i.intime\n   \
+        \  AND ce.charttime < i.intime + INTERVAL '24 hours'\n    GROUP BY i.stay_id\n\
+        ),\ncoag_liver_renal_labs AS (\n    SELECT i.stay_id,\n           MIN(CASE\
+        \ WHEN le.itemid = 51265 AND le.valuenum > 0 THEN le.valuenum END)\n     \
+        \          AS min_platelets,\n           MAX(CASE WHEN le.itemid = 50885 AND\
+        \ le.valuenum >= 0 THEN le.valuenum END)\n               AS max_bilirubin,\n\
+        \           MAX(CASE WHEN le.itemid = 50912 AND le.valuenum > 0 THEN le.valuenum\
+        \ END)\n               AS max_creatinine\n    FROM mimiciv_icu.icustays i\n\
+        \    LEFT JOIN mimiciv_hosp.labevents le\n      ON i.subject_id = le.subject_id\n\
+        \     AND le.itemid IN (51265, 50885, 50912)\n     AND le.valuenum IS NOT\
+        \ NULL\n     AND le.charttime >= i.intime - INTERVAL '6 hours'\n     AND le.charttime\
+        \ < i.intime + INTERVAL '24 hours'\n    GROUP BY i.stay_id\n),\nmap_24h AS\
+        \ (\n    SELECT i.stay_id,\n           MIN(ce.valuenum) AS min_map\n    FROM\
+        \ mimiciv_icu.icustays i\n    JOIN mimiciv_icu.chartevents ce\n      ON i.stay_id\
+        \ = ce.stay_id\n     AND ce.itemid IN (220052, 220181)\n     AND ce.valuenum\
+        \ BETWEEN 1 AND 300\n     AND ce.charttime >= i.intime\n     AND ce.charttime\
+        \ < i.intime + INTERVAL '24 hours'\n    GROUP BY i.stay_id\n),\nvaso_24h AS\
+        \ (\n    SELECT i.stay_id,\n           MAX(CASE WHEN ie.itemid = 221662 THEN\
+        \ ie.rate ELSE 0 END) AS max_dopamine,\n           MAX(CASE WHEN ie.itemid\
+        \ = 221653 AND ie.rate > 0 THEN 1 ELSE 0 END)\n               AS has_dobutamine,\n\
+        \           MAX(\n               CASE\n                   WHEN ie.itemid IN\
+        \ (221906, 221289) THEN ie.rate\n                   WHEN ie.itemid = 221749\
+        \ THEN ie.rate * 0.1\n                   WHEN ie.itemid = 222315 THEN (ie.rate\
+        \ / 60.0) * 2.5\n                   ELSE 0\n               END\n         \
+        \  ) AS max_nee\n    FROM mimiciv_icu.icustays i\n    JOIN mimiciv_icu.inputevents\
+        \ ie\n      ON i.stay_id = ie.stay_id\n     AND ie.itemid IN (221662, 221653,\
+        \ 221289, 221906, 221749, 222315)\n     AND ie.rate > 0\n     AND ie.starttime\
+        \ < i.intime + INTERVAL '24 hours'\n     AND COALESCE(ie.endtime, ie.starttime)\
+        \ >= i.intime\n    GROUP BY i.stay_id\n),\ngcs_points AS (\n    SELECT i.stay_id,\n\
+        \           ce.charttime,\n           MAX(CASE WHEN ce.itemid = 220739 THEN\
+        \ ce.valuenum END) AS gcs_eye,\n           MAX(CASE WHEN ce.itemid = 223900\
+        \ THEN ce.valuenum END) AS gcs_verbal,\n           MAX(CASE WHEN ce.itemid\
+        \ = 223901 THEN ce.valuenum END) AS gcs_motor\n    FROM mimiciv_icu.icustays\
+        \ i\n    JOIN mimiciv_icu.chartevents ce\n      ON i.stay_id = ce.stay_id\n\
+        \     AND ce.itemid IN (220739, 223900, 223901)\n     AND ce.valuenum IS NOT\
+        \ NULL\n     AND ce.charttime >= i.intime\n     AND ce.charttime < i.intime\
+        \ + INTERVAL '24 hours'\n    GROUP BY i.stay_id, ce.charttime\n),\ngcs_24h\
+        \ AS (\n    SELECT stay_id,\n           MIN(\n               COALESCE(gcs_eye,\
+        \ 4) + COALESCE(gcs_verbal, 5) + COALESCE(gcs_motor, 6)\n           ) AS min_gcs\n\
+        \    FROM gcs_points\n    GROUP BY stay_id\n),\nuo_24h AS (\n    SELECT i.stay_id,\n\
+        \           COUNT(oe.itemid) AS uo_events,\n           COALESCE(\n       \
+        \        SUM(CASE WHEN oe.itemid = 227488 THEN -oe.value ELSE oe.value END),\n\
+        \               0\n           ) AS uo_ml\n    FROM mimiciv_icu.icustays i\n\
+        \    LEFT JOIN mimiciv_icu.outputevents oe\n      ON i.stay_id = oe.stay_id\n\
+        \     AND oe.itemid IN (\n         226559, 226560, 226561, 226584, 226563,\
+        \ 226564,\n         226565, 226567, 226557, 226558, 227488, 227489\n     )\n\
+        \     AND LOWER(oe.valueuom) = 'ml'\n     AND oe.charttime >= i.intime\n \
+        \    AND oe.charttime < i.intime + INTERVAL '24 hours'\n    GROUP BY i.stay_id\n\
+        ),\norgan_scores AS (\n    SELECT i.stay_id,\n           GREATEST(\n     \
+        \          CASE\n                   WHEN p.min_pao2 IS NULL THEN 0\n     \
+        \              WHEN (p.min_pao2 / COALESCE(f.max_fio2, 0.21)) < 100\n    \
+        \                    AND v.stay_id IS NOT NULL THEN 4\n                  \
+        \ WHEN (p.min_pao2 / COALESCE(f.max_fio2, 0.21)) < 200\n                 \
+        \       AND v.stay_id IS NOT NULL THEN 3\n                   WHEN (p.min_pao2\
+        \ / COALESCE(f.max_fio2, 0.21)) < 300 THEN 2\n                   WHEN (p.min_pao2\
+        \ / COALESCE(f.max_fio2, 0.21)) < 400 THEN 1\n                   ELSE 0\n\
+        \               END,\n               CASE\n                   WHEN s.min_spo2\
+        \ IS NULL THEN 0\n                   WHEN (s.min_spo2 / COALESCE(f.max_fio2,\
+        \ 0.21)) < 148\n                        AND v.stay_id IS NOT NULL THEN 4\n\
+        \                   WHEN (s.min_spo2 / COALESCE(f.max_fio2, 0.21)) < 221\n\
+        \                        AND v.stay_id IS NOT NULL THEN 3\n              \
+        \     WHEN (s.min_spo2 / COALESCE(f.max_fio2, 0.21)) < 315 THEN 2\n      \
+        \             WHEN (s.min_spo2 / COALESCE(f.max_fio2, 0.21)) < 357 THEN 1\n\
+        \                   ELSE 0\n               END\n           ) AS sofa_respiration,\n\
+        \           CASE\n               WHEN clr.min_platelets < 20 THEN 4\n    \
+        \           WHEN clr.min_platelets < 50 THEN 3\n               WHEN clr.min_platelets\
+        \ < 100 THEN 2\n               WHEN clr.min_platelets < 150 THEN 1\n     \
+        \          ELSE 0\n           END AS sofa_coagulation,\n           CASE\n\
+        \               WHEN clr.max_bilirubin >= 12.0 THEN 4\n               WHEN\
+        \ clr.max_bilirubin >= 6.0 THEN 3\n               WHEN clr.max_bilirubin >=\
+        \ 2.0 THEN 2\n               WHEN clr.max_bilirubin >= 1.2 THEN 1\n      \
+        \         ELSE 0\n           END AS sofa_liver,\n           CASE\n       \
+        \        WHEN COALESCE(va.max_dopamine, 0) > 15\n                    OR COALESCE(va.max_nee,\
+        \ 0) > 0.1 THEN 4\n               WHEN COALESCE(va.max_dopamine, 0) > 5\n\
+        \                    OR (COALESCE(va.max_nee, 0) > 0 AND COALESCE(va.max_nee,\
+        \ 0) <= 0.1)\n                    THEN 3\n               WHEN COALESCE(va.max_dopamine,\
+        \ 0) > 0\n                    OR COALESCE(va.has_dobutamine, 0) = 1 THEN 2\n\
+        \               WHEN m.min_map < 70 THEN 1\n               ELSE 0\n      \
+        \     END AS sofa_cardiovascular,\n           CASE\n               WHEN g.min_gcs\
+        \ < 6 THEN 4\n               WHEN g.min_gcs BETWEEN 6 AND 9 THEN 3\n     \
+        \          WHEN g.min_gcs BETWEEN 10 AND 12 THEN 2\n               WHEN g.min_gcs\
+        \ BETWEEN 13 AND 14 THEN 1\n               ELSE 0\n           END AS sofa_cns,\n\
+        \           GREATEST(\n               CASE\n                   WHEN clr.max_creatinine\
+        \ >= 5.0 THEN 4\n                   WHEN clr.max_creatinine >= 3.5 THEN 3\n\
+        \                   WHEN clr.max_creatinine >= 2.0 THEN 2\n              \
+        \     WHEN clr.max_creatinine >= 1.2 THEN 1\n                   ELSE 0\n \
+        \              END,\n               CASE\n                   WHEN i.los >=\
+        \ 0.9 AND uo.uo_events > 0 AND uo.uo_ml < 200 THEN 4\n                   WHEN\
+        \ i.los >= 0.9 AND uo.uo_events > 0 AND uo.uo_ml < 500 THEN 3\n          \
+        \         ELSE 0\n               END\n           ) AS sofa_renal\n    FROM\
+        \ mimiciv_icu.icustays i\n    LEFT JOIN fio2_24h f ON i.stay_id = f.stay_id\n\
+        \    LEFT JOIN vent_24h v ON i.stay_id = v.stay_id\n    LEFT JOIN pao2_24h\
+        \ p ON i.stay_id = p.stay_id\n    LEFT JOIN spo2_24h s ON i.stay_id = s.stay_id\n\
+        \    LEFT JOIN coag_liver_renal_labs clr ON i.stay_id = clr.stay_id\n    LEFT\
+        \ JOIN map_24h m ON i.stay_id = m.stay_id\n    LEFT JOIN vaso_24h va ON i.stay_id\
+        \ = va.stay_id\n    LEFT JOIN gcs_24h g ON i.stay_id = g.stay_id\n    LEFT\
+        \ JOIN uo_24h uo ON i.stay_id = uo.stay_id\n)\nSELECT stay_id,\n       sofa_respiration,\n\
+        \       sofa_coagulation,\n       sofa_liver,\n       sofa_cardiovascular,\n\
+        \       sofa_cns,\n       sofa_renal,\n       (\n           sofa_respiration\n\
+        \           + sofa_coagulation\n           + sofa_liver\n           + sofa_cardiovascular\n\
+        \           + sofa_cns\n           + sofa_renal\n       ) AS sofa_24h_total\n\
+        FROM organ_scores\nORDER BY stay_id"
+      sql_column_is:
+      - f9cf30f7-9693-4a3b-b8a9-0c5d10cf701d
+      - 16683c56-e155-4617-9b28-6671aca4aa60
+      - 6e25998d-5ad9-4e44-a04f-d64ca492a46b
+      - 83ae8048-1565-4647-b68e-150bff2390ce
+      - c44dfe95-5925-45fd-995c-c1a76698420f
+      - 5e2ee9db-7acd-4c16-b18e-daa9db044c82
+      - ac12b1e9-7975-4c69-b302-c96b588795c6
+      - acac2e02-360d-48ca-8607-0895a3e8b187
+      - 992e33c2-714d-48cb-9c4d-ce1eb62aecd3
+      - 73734a1c-dad7-483e-89ee-2edb066e2a95
+      - a344da41-0655-493c-8b96-f316500ef3f0
+      - a6d8ba4f-c24d-4c33-8ae8-7677aa43146b
+      - 2b413710-bd0b-4e57-a923-8cb6d8233eec
+      - 325db044-334f-4b04-ad73-5d839e18c4b8
+      - f34f831d-a512-4d94-93db-1bc9b20781ce
+      - b3c829e5-8635-4364-9fac-24e700ea6ec4
+      - 7a1848b7-6b5e-4390-8ce5-8ba6cde1255a
+      - 318fe921-0c48-4b75-b827-5d06bfc94f66
+      - 1635dd94-425f-40cb-9ebd-27b9e4c1db5c
+      - e807387f-19bf-409b-9aeb-c9d9028ff4a4
+      - cbbe3a10-823d-4ecd-a41c-223b06692e4a
+      - 097974ee-0a38-4eb6-99e2-c9e4eea00cd0
+      - 92b38057-cb48-4113-ae6c-5ea49833c295
+      - 3eac59b6-3c62-4a06-ab17-15a360e07d75
+      - 1202b69d-6497-48f5-801f-7dc47d152547
+      - f6ef099e-46b9-4133-81b6-5695cd8787a6
+      term_id: b80ab580-cd50-4b82-a6f5-fb033b15be9d
     - id: ea20dcae-8a7f-4157-9fdc-baa67b28ff84
       name: first_24h_weight_normalized_urine_output_ml_kg_hr
       description: 'First-24h weight-normalized true urine output (mL/kg/hr) per ICU
@@ -7416,6 +7578,279 @@ semantic_layer:
       - ad89a6c5-8670-41af-9437-849f1f230a6d
       - e807387f-19bf-409b-9aeb-c9d9028ff4a4
       term_id: dd8dd87c-d010-4b04-844f-0078d1f9017a
+    - id: c29530ab-363f-4877-9bdb-fd9013040e66
+      name: sepsis3_physiological_vs_icd_cohort
+      description: Compares physiological Sepsis-3 criteria (Seymour et al. 2016 suspected
+        infection + first-24h 6-organ SOFA >= 2; 83 ICU stays) against administrative
+        ICD-9/ICD-10 coded sepsis or septic shock (26 ICU stays) across all 140 ICU
+        stays at strict stay_id grain. Exposes cohort_concordance_category ('Concordant
+        Sepsis-3 & ICD' [24 stays, 92.3% sensitivity], 'Undercoded Sepsis-3 (No ICD)'
+        [59 stays], 'ICD-Only (SOFA<2 or Late)' [2 stays], 'Non-Sepsis' [55 stays]).
+      sql: "WITH fio2_24h AS (\n    SELECT i.stay_id,\n           MAX(\n         \
+        \      CASE\n                   WHEN ce.valuenum > 1.0 THEN ce.valuenum /\
+        \ 100.0\n                   ELSE ce.valuenum\n               END\n       \
+        \    ) AS max_fio2\n    FROM mimiciv_icu.icustays i\n    JOIN mimiciv_icu.chartevents\
+        \ ce\n      ON i.stay_id = ce.stay_id\n     AND ce.itemid = 223835\n     AND\
+        \ ce.valuenum > 0\n     AND ce.valuenum <= 100\n     AND ce.charttime >= i.intime\n\
+        \     AND ce.charttime < i.intime + INTERVAL '24 hours'\n    GROUP BY i.stay_id\n\
+        ),\nvent_24h AS (\n    SELECT DISTINCT i.stay_id\n    FROM mimiciv_icu.icustays\
+        \ i\n    JOIN mimiciv_icu.procedureevents pe\n      ON i.stay_id = pe.stay_id\n\
+        \     AND pe.itemid IN (225792, 225794)\n     AND pe.starttime < i.intime\
+        \ + INTERVAL '24 hours'\n     AND COALESCE(pe.endtime, pe.starttime) >= i.intime\n\
+        ),\npao2_24h AS (\n    SELECT i.stay_id,\n           MIN(le.valuenum) AS min_pao2\n\
+        \    FROM mimiciv_icu.icustays i\n    JOIN mimiciv_hosp.labevents le\n   \
+        \   ON i.subject_id = le.subject_id\n     AND le.itemid = 50821\n     AND\
+        \ le.valuenum > 0\n     AND le.charttime >= i.intime - INTERVAL '6 hours'\n\
+        \     AND le.charttime < i.intime + INTERVAL '24 hours'\n    GROUP BY i.stay_id\n\
+        ),\nspo2_24h AS (\n    SELECT i.stay_id,\n           MIN(ce.valuenum) AS min_spo2\n\
+        \    FROM mimiciv_icu.icustays i\n    JOIN mimiciv_icu.chartevents ce\n  \
+        \    ON i.stay_id = ce.stay_id\n     AND ce.itemid = 220277\n     AND ce.valuenum\
+        \ > 0\n     AND ce.valuenum <= 97\n     AND ce.charttime >= i.intime\n   \
+        \  AND ce.charttime < i.intime + INTERVAL '24 hours'\n    GROUP BY i.stay_id\n\
+        ),\ncoag_liver_renal_labs AS (\n    SELECT i.stay_id,\n           MIN(CASE\
+        \ WHEN le.itemid = 51265 AND le.valuenum > 0 THEN le.valuenum END)\n     \
+        \          AS min_platelets,\n           MAX(CASE WHEN le.itemid = 50885 AND\
+        \ le.valuenum >= 0 THEN le.valuenum END)\n               AS max_bilirubin,\n\
+        \           MAX(CASE WHEN le.itemid = 50912 AND le.valuenum > 0 THEN le.valuenum\
+        \ END)\n               AS max_creatinine\n    FROM mimiciv_icu.icustays i\n\
+        \    LEFT JOIN mimiciv_hosp.labevents le\n      ON i.subject_id = le.subject_id\n\
+        \     AND le.itemid IN (51265, 50885, 50912)\n     AND le.valuenum IS NOT\
+        \ NULL\n     AND le.charttime >= i.intime - INTERVAL '6 hours'\n     AND le.charttime\
+        \ < i.intime + INTERVAL '24 hours'\n    GROUP BY i.stay_id\n),\nmap_24h AS\
+        \ (\n    SELECT i.stay_id,\n           MIN(ce.valuenum) AS min_map\n    FROM\
+        \ mimiciv_icu.icustays i\n    JOIN mimiciv_icu.chartevents ce\n      ON i.stay_id\
+        \ = ce.stay_id\n     AND ce.itemid IN (220052, 220181)\n     AND ce.valuenum\
+        \ BETWEEN 1 AND 300\n     AND ce.charttime >= i.intime\n     AND ce.charttime\
+        \ < i.intime + INTERVAL '24 hours'\n    GROUP BY i.stay_id\n),\nvaso_24h AS\
+        \ (\n    SELECT i.stay_id,\n           MAX(CASE WHEN ie.itemid = 221662 THEN\
+        \ ie.rate ELSE 0 END) AS max_dopamine,\n           MAX(CASE WHEN ie.itemid\
+        \ = 221653 AND ie.rate > 0 THEN 1 ELSE 0 END)\n               AS has_dobutamine,\n\
+        \           MAX(\n               CASE\n                   WHEN ie.itemid IN\
+        \ (221906, 221289) THEN ie.rate\n                   WHEN ie.itemid = 221749\
+        \ THEN ie.rate * 0.1\n                   WHEN ie.itemid = 222315 THEN (ie.rate\
+        \ / 60.0) * 2.5\n                   ELSE 0\n               END\n         \
+        \  ) AS max_nee\n    FROM mimiciv_icu.icustays i\n    JOIN mimiciv_icu.inputevents\
+        \ ie\n      ON i.stay_id = ie.stay_id\n     AND ie.itemid IN (221662, 221653,\
+        \ 221289, 221906, 221749, 222315)\n     AND ie.rate > 0\n     AND ie.starttime\
+        \ < i.intime + INTERVAL '24 hours'\n     AND COALESCE(ie.endtime, ie.starttime)\
+        \ >= i.intime\n    GROUP BY i.stay_id\n),\ngcs_points AS (\n    SELECT i.stay_id,\n\
+        \           ce.charttime,\n           MAX(CASE WHEN ce.itemid = 220739 THEN\
+        \ ce.valuenum END) AS gcs_eye,\n           MAX(CASE WHEN ce.itemid = 223900\
+        \ THEN ce.valuenum END) AS gcs_verbal,\n           MAX(CASE WHEN ce.itemid\
+        \ = 223901 THEN ce.valuenum END) AS gcs_motor\n    FROM mimiciv_icu.icustays\
+        \ i\n    JOIN mimiciv_icu.chartevents ce\n      ON i.stay_id = ce.stay_id\n\
+        \     AND ce.itemid IN (220739, 223900, 223901)\n     AND ce.valuenum IS NOT\
+        \ NULL\n     AND ce.charttime >= i.intime\n     AND ce.charttime < i.intime\
+        \ + INTERVAL '24 hours'\n    GROUP BY i.stay_id, ce.charttime\n),\ngcs_24h\
+        \ AS (\n    SELECT stay_id,\n           MIN(\n               COALESCE(gcs_eye,\
+        \ 4) + COALESCE(gcs_verbal, 5) + COALESCE(gcs_motor, 6)\n           ) AS min_gcs\n\
+        \    FROM gcs_points\n    GROUP BY stay_id\n),\nuo_24h AS (\n    SELECT i.stay_id,\n\
+        \           COUNT(oe.itemid) AS uo_events,\n           COALESCE(\n       \
+        \        SUM(CASE WHEN oe.itemid = 227488 THEN -oe.value ELSE oe.value END),\n\
+        \               0\n           ) AS uo_ml\n    FROM mimiciv_icu.icustays i\n\
+        \    LEFT JOIN mimiciv_icu.outputevents oe\n      ON i.stay_id = oe.stay_id\n\
+        \     AND oe.itemid IN (\n         226559, 226560, 226561, 226584, 226563,\
+        \ 226564,\n         226565, 226567, 226557, 226558, 227488, 227489\n     )\n\
+        \     AND LOWER(oe.valueuom) = 'ml'\n     AND oe.charttime >= i.intime\n \
+        \    AND oe.charttime < i.intime + INTERVAL '24 hours'\n    GROUP BY i.stay_id\n\
+        ),\nsofa_totals AS (\n    SELECT i.stay_id,\n           (\n              \
+        \ GREATEST(\n                   CASE\n                       WHEN p.min_pao2\
+        \ IS NULL THEN 0\n                       WHEN (p.min_pao2 / COALESCE(f.max_fio2,\
+        \ 0.21)) < 100\n                            AND v.stay_id IS NOT NULL THEN\
+        \ 4\n                       WHEN (p.min_pao2 / COALESCE(f.max_fio2, 0.21))\
+        \ < 200\n                            AND v.stay_id IS NOT NULL THEN 3\n  \
+        \                     WHEN (p.min_pao2 / COALESCE(f.max_fio2, 0.21)) < 300\
+        \ THEN 2\n                       WHEN (p.min_pao2 / COALESCE(f.max_fio2, 0.21))\
+        \ < 400 THEN 1\n                       ELSE 0\n                   END,\n \
+        \                  CASE\n                       WHEN s.min_spo2 IS NULL THEN\
+        \ 0\n                       WHEN (s.min_spo2 / COALESCE(f.max_fio2, 0.21))\
+        \ < 148\n                            AND v.stay_id IS NOT NULL THEN 4\n  \
+        \                     WHEN (s.min_spo2 / COALESCE(f.max_fio2, 0.21)) < 221\n\
+        \                            AND v.stay_id IS NOT NULL THEN 3\n          \
+        \             WHEN (s.min_spo2 / COALESCE(f.max_fio2, 0.21)) < 315 THEN 2\n\
+        \                       WHEN (s.min_spo2 / COALESCE(f.max_fio2, 0.21)) < 357\
+        \ THEN 1\n                       ELSE 0\n                   END\n        \
+        \       )\n               + CASE\n                   WHEN clr.min_platelets\
+        \ < 20 THEN 4\n                   WHEN clr.min_platelets < 50 THEN 3\n   \
+        \                WHEN clr.min_platelets < 100 THEN 2\n                   WHEN\
+        \ clr.min_platelets < 150 THEN 1\n                   ELSE 0\n            \
+        \   END\n               + CASE\n                   WHEN clr.max_bilirubin\
+        \ >= 12.0 THEN 4\n                   WHEN clr.max_bilirubin >= 6.0 THEN 3\n\
+        \                   WHEN clr.max_bilirubin >= 2.0 THEN 2\n               \
+        \    WHEN clr.max_bilirubin >= 1.2 THEN 1\n                   ELSE 0\n   \
+        \            END\n               + CASE\n                   WHEN COALESCE(va.max_dopamine,\
+        \ 0) > 15\n                        OR COALESCE(va.max_nee, 0) > 0.1 THEN 4\n\
+        \                   WHEN COALESCE(va.max_dopamine, 0) > 5\n              \
+        \          OR (COALESCE(va.max_nee, 0) > 0 AND COALESCE(va.max_nee, 0) <=\
+        \ 0.1)\n                        THEN 3\n                   WHEN COALESCE(va.max_dopamine,\
+        \ 0) > 0\n                        OR COALESCE(va.has_dobutamine, 0) = 1 THEN\
+        \ 2\n                   WHEN m.min_map < 70 THEN 1\n                   ELSE\
+        \ 0\n               END\n               + CASE\n                   WHEN g.min_gcs\
+        \ < 6 THEN 4\n                   WHEN g.min_gcs BETWEEN 6 AND 9 THEN 3\n \
+        \                  WHEN g.min_gcs BETWEEN 10 AND 12 THEN 2\n             \
+        \      WHEN g.min_gcs BETWEEN 13 AND 14 THEN 1\n                   ELSE 0\n\
+        \               END\n               + GREATEST(\n                   CASE\n\
+        \                       WHEN clr.max_creatinine >= 5.0 THEN 4\n          \
+        \             WHEN clr.max_creatinine >= 3.5 THEN 3\n                    \
+        \   WHEN clr.max_creatinine >= 2.0 THEN 2\n                       WHEN clr.max_creatinine\
+        \ >= 1.2 THEN 1\n                       ELSE 0\n                   END,\n\
+        \                   CASE\n                       WHEN i.los >= 0.9 AND uo.uo_events\
+        \ > 0 AND uo.uo_ml < 200 THEN 4\n                       WHEN i.los >= 0.9\
+        \ AND uo.uo_events > 0 AND uo.uo_ml < 500 THEN 3\n                       ELSE\
+        \ 0\n                   END\n               )\n           ) AS sofa_24h_total\n\
+        \    FROM mimiciv_icu.icustays i\n    LEFT JOIN fio2_24h f ON i.stay_id =\
+        \ f.stay_id\n    LEFT JOIN vent_24h v ON i.stay_id = v.stay_id\n    LEFT JOIN\
+        \ pao2_24h p ON i.stay_id = p.stay_id\n    LEFT JOIN spo2_24h s ON i.stay_id\
+        \ = s.stay_id\n    LEFT JOIN coag_liver_renal_labs clr ON i.stay_id = clr.stay_id\n\
+        \    LEFT JOIN map_24h m ON i.stay_id = m.stay_id\n    LEFT JOIN vaso_24h\
+        \ va ON i.stay_id = va.stay_id\n    LEFT JOIN gcs_24h g ON i.stay_id = g.stay_id\n\
+        \    LEFT JOIN uo_24h uo ON i.stay_id = uo.stay_id\n),\nabx_events AS (\n\
+        \    SELECT i.stay_id,\n           ie.starttime AS abx_time\n    FROM mimiciv_icu.icustays\
+        \ i\n    JOIN mimiciv_icu.inputevents ie\n      ON i.stay_id = ie.stay_id\n\
+        \     AND ie.ordercategoryname = '08-Antibiotics (IV)'\n     AND ie.starttime\
+        \ IS NOT NULL\n    UNION\n    SELECT i.stay_id,\n           pr.starttime AS\
+        \ abx_time\n    FROM mimiciv_icu.icustays i\n    JOIN mimiciv_hosp.prescriptions\
+        \ pr\n      ON i.subject_id = pr.subject_id\n     AND pr.starttime IS NOT\
+        \ NULL\n     AND (\n         UPPER(COALESCE(pr.route, '')) LIKE 'IV%'\n  \
+        \       OR UPPER(COALESCE(pr.route, '')) = 'PO'\n     )\n     AND pr.drug\
+        \ NOT ILIKE '%neomycin%'\n     AND pr.drug NOT ILIKE '%vancomycin oral%'\n\
+        \     AND pr.drug ILIKE ANY(ARRAY[\n         '%cillin%', '%cef%', '%ceph%',\
+        \ '%penem%', '%vancomycin%',\n         '%azithromycin%', '%clarithromycin%',\
+        \ '%clindamycin%',\n         '%tobramycin%', '%gentamicin%', '%amikacin%',\
+        \ '%floxacin%',\n         '%cycline%', '%sulfameth%', '%trimethoprim%', '%bactrim%',\n\
+        \         '%linezolid%', '%daptomycin%', '%aztreonam%', '%metronidazole%',\n\
+        \         '%fluconazole%', '%voriconazole%', '%micafungin%',\n         '%caspofungin%',\
+        \ '%amphotericin%'\n     ])\n),\ncult_events AS (\n    SELECT i.stay_id,\n\
+        \           COALESCE(me.charttime, me.chartdate::timestamp) AS cult_time\n\
+        \    FROM mimiciv_icu.icustays i\n    JOIN mimiciv_hosp.microbiologyevents\
+        \ me\n      ON i.subject_id = me.subject_id\n     AND COALESCE(me.charttime,\
+        \ me.chartdate::timestamp) IS NOT NULL\n),\nsuspected_inf AS (\n    SELECT\
+        \ i.stay_id,\n           BOOL_OR(p.onset_time IS NOT NULL) AS suspected_infection_flag\n\
+        \    FROM mimiciv_icu.icustays i\n    LEFT JOIN (\n        SELECT a.stay_id,\n\
+        \               LEAST(a.abx_time, c.cult_time) AS onset_time\n        FROM\
+        \ abx_events a\n        JOIN cult_events c ON a.stay_id = c.stay_id\n    \
+        \    WHERE (\n            (a.abx_time >= c.cult_time AND a.abx_time <= c.cult_time\
+        \ + INTERVAL '72 hours')\n            OR\n            (c.cult_time >= a.abx_time\
+        \ AND c.cult_time <= a.abx_time + INTERVAL '24 hours')\n        )\n    ) p\n\
+        \      ON i.stay_id = p.stay_id\n     AND p.onset_time >= i.intime - INTERVAL\
+        \ '48 hours'\n     AND p.onset_time <= i.outtime\n    GROUP BY i.stay_id\n\
+        ),\nsepsis_icd_hadms AS (\n    SELECT DISTINCT d.hadm_id\n    FROM mimiciv_hosp.diagnoses_icd\
+        \ d\n    JOIN mimiciv_hosp.d_icd_diagnoses dd\n      ON d.icd_code = dd.icd_code\n\
+        \     AND d.icd_version = dd.icd_version\n    WHERE LOWER(dd.long_title) LIKE\
+        \ '%sepsis%'\n       OR LOWER(dd.long_title) LIKE '%septic shock%'\n)\nSELECT\
+        \ i.stay_id,\n       st.sofa_24h_total,\n       si.suspected_infection_flag,\n\
+        \       (si.suspected_infection_flag AND st.sofa_24h_total >= 2)\n       \
+        \    AS sepsis3_physiological_flag,\n       (icd.hadm_id IS NOT NULL) AS sepsis_icd_coded_flag,\n\
+        \       CASE\n           WHEN (si.suspected_infection_flag AND st.sofa_24h_total\
+        \ >= 2)\n                AND icd.hadm_id IS NOT NULL\n               THEN\
+        \ 'Concordant Sepsis-3 & ICD'\n           WHEN (si.suspected_infection_flag\
+        \ AND st.sofa_24h_total >= 2)\n                AND icd.hadm_id IS NULL\n \
+        \              THEN 'Undercoded Sepsis-3 (No ICD)'\n           WHEN NOT (si.suspected_infection_flag\
+        \ AND st.sofa_24h_total >= 2)\n                AND icd.hadm_id IS NOT NULL\n\
+        \               THEN 'ICD-Only (SOFA<2 or Late)'\n           ELSE 'Non-Sepsis'\n\
+        \       END AS cohort_concordance_category\nFROM mimiciv_icu.icustays i\n\
+        JOIN sofa_totals st ON i.stay_id = st.stay_id\nJOIN suspected_inf si ON i.stay_id\
+        \ = si.stay_id\nLEFT JOIN sepsis_icd_hadms icd ON i.hadm_id = icd.hadm_id\n\
+        ORDER BY i.stay_id"
+      sql_column_is:
+      - 0afef5f9-6683-4427-b6a0-70d32cd16b9e
+      - f9cf30f7-9693-4a3b-b8a9-0c5d10cf701d
+      - 239de775-0ecc-422a-b1ea-927d91b244a6
+      - 2db50a02-6d53-47e3-8397-bf23c39b3261
+      - 16683c56-e155-4617-9b28-6671aca4aa60
+      - 6e25998d-5ad9-4e44-a04f-d64ca492a46b
+      - 83ae8048-1565-4647-b68e-150bff2390ce
+      - c44dfe95-5925-45fd-995c-c1a76698420f
+      - 5e2ee9db-7acd-4c16-b18e-daa9db044c82
+      - ac12b1e9-7975-4c69-b302-c96b588795c6
+      - 5d17af07-dbc4-4bc1-b9d8-ab9975a1a03e
+      - acac2e02-360d-48ca-8607-0895a3e8b187
+      - 992e33c2-714d-48cb-9c4d-ce1eb62aecd3
+      - 4e08eeaa-6631-4d7c-b6a6-a745e2dd53ad
+      - ff23f951-6fc5-4ca2-89a6-153c9168d668
+      - 73734a1c-dad7-483e-89ee-2edb066e2a95
+      - a344da41-0655-493c-8b96-f316500ef3f0
+      - a6d8ba4f-c24d-4c33-8ae8-7677aa43146b
+      - 79480575-4429-4e88-8e14-ac9050a0b0bb
+      - 2b413710-bd0b-4e57-a923-8cb6d8233eec
+      - 325db044-334f-4b04-ad73-5d839e18c4b8
+      - 5c6747bb-b4ef-40cb-9f5d-c328d453977e
+      - f34f831d-a512-4d94-93db-1bc9b20781ce
+      - 792e0c57-4b11-4f8c-a04d-d40380acac4c
+      - 5e10bfd0-4df5-4dea-82fe-3c86a78fa2dc
+      - db917da3-b443-4d8d-b80a-9250fdf85c54
+      - b3c829e5-8635-4364-9fac-24e700ea6ec4
+      - 7a1848b7-6b5e-4390-8ce5-8ba6cde1255a
+      - 318fe921-0c48-4b75-b827-5d06bfc94f66
+      - 52ac90fc-0820-4f16-8891-59655fc956bc
+      - 1635dd94-425f-40cb-9ebd-27b9e4c1db5c
+      - e807387f-19bf-409b-9aeb-c9d9028ff4a4
+      - cbbe3a10-823d-4ecd-a41c-223b06692e4a
+      - 097974ee-0a38-4eb6-99e2-c9e4eea00cd0
+      - 92b38057-cb48-4113-ae6c-5ea49833c295
+      - 3eac59b6-3c62-4a06-ab17-15a360e07d75
+      - f268e835-a4d5-4d76-950d-417230a9d0fc
+      - 1202b69d-6497-48f5-801f-7dc47d152547
+      - 936db1d0-db85-47d5-81c3-918a93bf924e
+      - 10e79ae4-85c7-4462-a197-68aabd36b2b0
+      - f6ef099e-46b9-4133-81b6-5695cd8787a6
+      - 5bdf15a8-f1b4-499e-8863-92830fa640a0
+      term_id: b80ab580-cd50-4b82-a6f5-fb033b15be9d
+    - id: 37588a0c-dffa-4f9d-8d81-32c3372afc23
+      name: sepsis3_suspected_infection_onset
+      description: 'Sepsis-3 suspected infection flag and onset timestamp per ICU
+        stay (Seymour et al., JAMA 2016; 140 unique stay_ids, 89 positive): pairs
+        systemic antimicrobial administration (inputevents ordercategoryname = ''08-Antibiotics
+        (IV)'' UNION systemic IV/PO prescriptions, excluding non-absorbable oral vancomycin/neomycin
+        and PPIs) with microbiologyevents specimen collection (COALESCE(charttime,
+        chartdate::timestamp)) within the canonical [-24h, +72h] culture-to-antibiotic
+        window, retaining episodes with onset in [intime - 48h, outtime].'
+      sql: "WITH abx_events AS (\n    SELECT i.stay_id,\n           ie.starttime AS\
+        \ abx_time\n    FROM mimiciv_icu.icustays i\n    JOIN mimiciv_icu.inputevents\
+        \ ie\n      ON i.stay_id = ie.stay_id\n     AND ie.ordercategoryname = '08-Antibiotics\
+        \ (IV)'\n     AND ie.starttime IS NOT NULL\n    UNION\n    SELECT i.stay_id,\n\
+        \           pr.starttime AS abx_time\n    FROM mimiciv_icu.icustays i\n  \
+        \  JOIN mimiciv_hosp.prescriptions pr\n      ON i.subject_id = pr.subject_id\n\
+        \     AND pr.starttime IS NOT NULL\n     AND (\n         UPPER(COALESCE(pr.route,\
+        \ '')) LIKE 'IV%'\n         OR UPPER(COALESCE(pr.route, '')) = 'PO'\n    \
+        \ )\n     AND pr.drug NOT ILIKE '%neomycin%'\n     AND pr.drug NOT ILIKE '%vancomycin\
+        \ oral%'\n     AND pr.drug ILIKE ANY(ARRAY[\n         '%cillin%', '%cef%',\
+        \ '%ceph%', '%penem%', '%vancomycin%',\n         '%azithromycin%', '%clarithromycin%',\
+        \ '%clindamycin%',\n         '%tobramycin%', '%gentamicin%', '%amikacin%',\
+        \ '%floxacin%',\n         '%cycline%', '%sulfameth%', '%trimethoprim%', '%bactrim%',\n\
+        \         '%linezolid%', '%daptomycin%', '%aztreonam%', '%metronidazole%',\n\
+        \         '%fluconazole%', '%voriconazole%', '%micafungin%',\n         '%caspofungin%',\
+        \ '%amphotericin%'\n     ])\n),\ncult_events AS (\n    SELECT i.stay_id,\n\
+        \           COALESCE(me.charttime, me.chartdate::timestamp) AS cult_time\n\
+        \    FROM mimiciv_icu.icustays i\n    JOIN mimiciv_hosp.microbiologyevents\
+        \ me\n      ON i.subject_id = me.subject_id\n     AND COALESCE(me.charttime,\
+        \ me.chartdate::timestamp) IS NOT NULL\n),\npaired_episodes AS (\n    SELECT\
+        \ a.stay_id,\n           LEAST(a.abx_time, c.cult_time) AS onset_time\n  \
+        \  FROM abx_events a\n    JOIN cult_events c ON a.stay_id = c.stay_id\n  \
+        \  WHERE (\n        (a.abx_time >= c.cult_time AND a.abx_time <= c.cult_time\
+        \ + INTERVAL '72 hours')\n        OR\n        (c.cult_time >= a.abx_time AND\
+        \ c.cult_time <= a.abx_time + INTERVAL '24 hours')\n    )\n)\nSELECT i.stay_id,\n\
+        \       (MIN(p.onset_time) IS NOT NULL) AS suspected_infection_flag,\n   \
+        \    MIN(p.onset_time) AS suspected_infection_time\nFROM mimiciv_icu.icustays\
+        \ i\nLEFT JOIN paired_episodes p\n  ON i.stay_id = p.stay_id\n AND p.onset_time\
+        \ >= i.intime - INTERVAL '48 hours'\n AND p.onset_time <= i.outtime\nGROUP\
+        \ BY i.stay_id\nORDER BY i.stay_id"
+      sql_column_is:
+      - a6d8ba4f-c24d-4c33-8ae8-7677aa43146b
+      - 0afef5f9-6683-4427-b6a0-70d32cd16b9e
+      - 79480575-4429-4e88-8e14-ac9050a0b0bb
+      - 5d17af07-dbc4-4bc1-b9d8-ab9975a1a03e
+      - e807387f-19bf-409b-9aeb-c9d9028ff4a4
+      - 325db044-334f-4b04-ad73-5d839e18c4b8
+      - 2db50a02-6d53-47e3-8397-bf23c39b3261
+      - 5e10bfd0-4df5-4dea-82fe-3c86a78fa2dc
+      - ff23f951-6fc5-4ca2-89a6-153c9168d668
+      - 16683c56-e155-4617-9b28-6671aca4aa60
+      - 5c6747bb-b4ef-40cb-9f5d-c328d453977e
+      - 10e79ae4-85c7-4462-a197-68aabd36b2b0
+      - a344da41-0655-493c-8b96-f316500ef3f0
+      - 5bdf15a8-f1b4-499e-8863-92830fa640a0
+      term_id: b80ab580-cd50-4b82-a6f5-fb033b15be9d
     - id: 4723a144-aba7-449a-90df-fa32d7674cd1
       name: sepsis_icu_cohort_flag
       description: Flags ICU stays with administrative ICD-Coded Sepsis or Septic
@@ -7567,6 +8002,164 @@ semantic_layer:
     - f34f831d-a512-4d94-93db-1bc9b20781ce
     - 83ae8048-1565-4647-b68e-150bff2390ce
     - e807387f-19bf-409b-9aeb-c9d9028ff4a4
+  - id: 28a88d37-bef6-44e4-a050-bf6c188571fa
+    name: first_24h_sofa_score_breakdown
+    description: 'Full 6-organ first-24h Sequential Organ Failure Assessment (SOFA)
+      score breakdown per ICU stay (140 unique stay_ids): Respiration (PaO2 50821
+      / FiO2 223835 with Pandharipande 2009 SpO2 220277 <= 97% fallback, normalizing
+      FiO2 21..100 -> 0.21..1.0 and requiring Invasive/NIV ventilation 225792/225794
+      for 3-4 pts), Coagulation (Platelets 51265), Liver (Total Bilirubin 50885),
+      Cardiovascular (artifact-filtered MAP 220052/220181 1..300 mmHg + Dopamine 221662,
+      Dobutamine 221653, Epinephrine 221289, Norepinephrine 221906, and NEE-converted
+      Phenylephrine 221749 * 0.1 and Vasopressin 222315 (rate/60)*2.5), CNS (summed
+      GCS Eye 220739 + Verbal 223900 + Motor 223901 per timestamp), and Renal (GREATEST
+      of Creatinine 50912 and canonical MIT-LCP 24h urine output subtracting GU irrigant
+      227488 when LOS >= 0.9d).'
+    sql: "WITH fio2_24h AS (\n    SELECT i.stay_id,\n           MAX(\n           \
+      \    CASE\n                   WHEN ce.valuenum > 1.0 THEN ce.valuenum / 100.0\n\
+      \                   ELSE ce.valuenum\n               END\n           ) AS max_fio2\n\
+      \    FROM mimiciv_icu.icustays i\n    JOIN mimiciv_icu.chartevents ce\n    \
+      \  ON i.stay_id = ce.stay_id\n     AND ce.itemid = 223835\n     AND ce.valuenum\
+      \ > 0\n     AND ce.valuenum <= 100\n     AND ce.charttime >= i.intime\n    \
+      \ AND ce.charttime < i.intime + INTERVAL '24 hours'\n    GROUP BY i.stay_id\n\
+      ),\nvent_24h AS (\n    SELECT DISTINCT i.stay_id\n    FROM mimiciv_icu.icustays\
+      \ i\n    JOIN mimiciv_icu.procedureevents pe\n      ON i.stay_id = pe.stay_id\n\
+      \     AND pe.itemid IN (225792, 225794)\n     AND pe.starttime < i.intime +\
+      \ INTERVAL '24 hours'\n     AND COALESCE(pe.endtime, pe.starttime) >= i.intime\n\
+      ),\npao2_24h AS (\n    SELECT i.stay_id,\n           MIN(le.valuenum) AS min_pao2\n\
+      \    FROM mimiciv_icu.icustays i\n    JOIN mimiciv_hosp.labevents le\n     \
+      \ ON i.subject_id = le.subject_id\n     AND le.itemid = 50821\n     AND le.valuenum\
+      \ > 0\n     AND le.charttime >= i.intime - INTERVAL '6 hours'\n     AND le.charttime\
+      \ < i.intime + INTERVAL '24 hours'\n    GROUP BY i.stay_id\n),\nspo2_24h AS\
+      \ (\n    SELECT i.stay_id,\n           MIN(ce.valuenum) AS min_spo2\n    FROM\
+      \ mimiciv_icu.icustays i\n    JOIN mimiciv_icu.chartevents ce\n      ON i.stay_id\
+      \ = ce.stay_id\n     AND ce.itemid = 220277\n     AND ce.valuenum > 0\n    \
+      \ AND ce.valuenum <= 97\n     AND ce.charttime >= i.intime\n     AND ce.charttime\
+      \ < i.intime + INTERVAL '24 hours'\n    GROUP BY i.stay_id\n),\ncoag_liver_renal_labs\
+      \ AS (\n    SELECT i.stay_id,\n           MIN(CASE WHEN le.itemid = 51265 AND\
+      \ le.valuenum > 0 THEN le.valuenum END)\n               AS min_platelets,\n\
+      \           MAX(CASE WHEN le.itemid = 50885 AND le.valuenum >= 0 THEN le.valuenum\
+      \ END)\n               AS max_bilirubin,\n           MAX(CASE WHEN le.itemid\
+      \ = 50912 AND le.valuenum > 0 THEN le.valuenum END)\n               AS max_creatinine\n\
+      \    FROM mimiciv_icu.icustays i\n    LEFT JOIN mimiciv_hosp.labevents le\n\
+      \      ON i.subject_id = le.subject_id\n     AND le.itemid IN (51265, 50885,\
+      \ 50912)\n     AND le.valuenum IS NOT NULL\n     AND le.charttime >= i.intime\
+      \ - INTERVAL '6 hours'\n     AND le.charttime < i.intime + INTERVAL '24 hours'\n\
+      \    GROUP BY i.stay_id\n),\nmap_24h AS (\n    SELECT i.stay_id,\n         \
+      \  MIN(ce.valuenum) AS min_map\n    FROM mimiciv_icu.icustays i\n    JOIN mimiciv_icu.chartevents\
+      \ ce\n      ON i.stay_id = ce.stay_id\n     AND ce.itemid IN (220052, 220181)\n\
+      \     AND ce.valuenum BETWEEN 1 AND 300\n     AND ce.charttime >= i.intime\n\
+      \     AND ce.charttime < i.intime + INTERVAL '24 hours'\n    GROUP BY i.stay_id\n\
+      ),\nvaso_24h AS (\n    SELECT i.stay_id,\n           MAX(CASE WHEN ie.itemid\
+      \ = 221662 THEN ie.rate ELSE 0 END) AS max_dopamine,\n           MAX(CASE WHEN\
+      \ ie.itemid = 221653 AND ie.rate > 0 THEN 1 ELSE 0 END)\n               AS has_dobutamine,\n\
+      \           MAX(\n               CASE\n                   WHEN ie.itemid IN\
+      \ (221906, 221289) THEN ie.rate\n                   WHEN ie.itemid = 221749\
+      \ THEN ie.rate * 0.1\n                   WHEN ie.itemid = 222315 THEN (ie.rate\
+      \ / 60.0) * 2.5\n                   ELSE 0\n               END\n           )\
+      \ AS max_nee\n    FROM mimiciv_icu.icustays i\n    JOIN mimiciv_icu.inputevents\
+      \ ie\n      ON i.stay_id = ie.stay_id\n     AND ie.itemid IN (221662, 221653,\
+      \ 221289, 221906, 221749, 222315)\n     AND ie.rate > 0\n     AND ie.starttime\
+      \ < i.intime + INTERVAL '24 hours'\n     AND COALESCE(ie.endtime, ie.starttime)\
+      \ >= i.intime\n    GROUP BY i.stay_id\n),\ngcs_points AS (\n    SELECT i.stay_id,\n\
+      \           ce.charttime,\n           MAX(CASE WHEN ce.itemid = 220739 THEN\
+      \ ce.valuenum END) AS gcs_eye,\n           MAX(CASE WHEN ce.itemid = 223900\
+      \ THEN ce.valuenum END) AS gcs_verbal,\n           MAX(CASE WHEN ce.itemid =\
+      \ 223901 THEN ce.valuenum END) AS gcs_motor\n    FROM mimiciv_icu.icustays i\n\
+      \    JOIN mimiciv_icu.chartevents ce\n      ON i.stay_id = ce.stay_id\n    \
+      \ AND ce.itemid IN (220739, 223900, 223901)\n     AND ce.valuenum IS NOT NULL\n\
+      \     AND ce.charttime >= i.intime\n     AND ce.charttime < i.intime + INTERVAL\
+      \ '24 hours'\n    GROUP BY i.stay_id, ce.charttime\n),\ngcs_24h AS (\n    SELECT\
+      \ stay_id,\n           MIN(\n               COALESCE(gcs_eye, 4) + COALESCE(gcs_verbal,\
+      \ 5) + COALESCE(gcs_motor, 6)\n           ) AS min_gcs\n    FROM gcs_points\n\
+      \    GROUP BY stay_id\n),\nuo_24h AS (\n    SELECT i.stay_id,\n           COUNT(oe.itemid)\
+      \ AS uo_events,\n           COALESCE(\n               SUM(CASE WHEN oe.itemid\
+      \ = 227488 THEN -oe.value ELSE oe.value END),\n               0\n          \
+      \ ) AS uo_ml\n    FROM mimiciv_icu.icustays i\n    LEFT JOIN mimiciv_icu.outputevents\
+      \ oe\n      ON i.stay_id = oe.stay_id\n     AND oe.itemid IN (\n         226559,\
+      \ 226560, 226561, 226584, 226563, 226564,\n         226565, 226567, 226557,\
+      \ 226558, 227488, 227489\n     )\n     AND LOWER(oe.valueuom) = 'ml'\n     AND\
+      \ oe.charttime >= i.intime\n     AND oe.charttime < i.intime + INTERVAL '24\
+      \ hours'\n    GROUP BY i.stay_id\n),\norgan_scores AS (\n    SELECT i.stay_id,\n\
+      \           GREATEST(\n               CASE\n                   WHEN p.min_pao2\
+      \ IS NULL THEN 0\n                   WHEN (p.min_pao2 / COALESCE(f.max_fio2,\
+      \ 0.21)) < 100\n                        AND v.stay_id IS NOT NULL THEN 4\n \
+      \                  WHEN (p.min_pao2 / COALESCE(f.max_fio2, 0.21)) < 200\n  \
+      \                      AND v.stay_id IS NOT NULL THEN 3\n                  \
+      \ WHEN (p.min_pao2 / COALESCE(f.max_fio2, 0.21)) < 300 THEN 2\n            \
+      \       WHEN (p.min_pao2 / COALESCE(f.max_fio2, 0.21)) < 400 THEN 1\n      \
+      \             ELSE 0\n               END,\n               CASE\n           \
+      \        WHEN s.min_spo2 IS NULL THEN 0\n                   WHEN (s.min_spo2\
+      \ / COALESCE(f.max_fio2, 0.21)) < 148\n                        AND v.stay_id\
+      \ IS NOT NULL THEN 4\n                   WHEN (s.min_spo2 / COALESCE(f.max_fio2,\
+      \ 0.21)) < 221\n                        AND v.stay_id IS NOT NULL THEN 3\n \
+      \                  WHEN (s.min_spo2 / COALESCE(f.max_fio2, 0.21)) < 315 THEN\
+      \ 2\n                   WHEN (s.min_spo2 / COALESCE(f.max_fio2, 0.21)) < 357\
+      \ THEN 1\n                   ELSE 0\n               END\n           ) AS sofa_respiration,\n\
+      \           CASE\n               WHEN clr.min_platelets < 20 THEN 4\n      \
+      \         WHEN clr.min_platelets < 50 THEN 3\n               WHEN clr.min_platelets\
+      \ < 100 THEN 2\n               WHEN clr.min_platelets < 150 THEN 1\n       \
+      \        ELSE 0\n           END AS sofa_coagulation,\n           CASE\n    \
+      \           WHEN clr.max_bilirubin >= 12.0 THEN 4\n               WHEN clr.max_bilirubin\
+      \ >= 6.0 THEN 3\n               WHEN clr.max_bilirubin >= 2.0 THEN 2\n     \
+      \          WHEN clr.max_bilirubin >= 1.2 THEN 1\n               ELSE 0\n   \
+      \        END AS sofa_liver,\n           CASE\n               WHEN COALESCE(va.max_dopamine,\
+      \ 0) > 15\n                    OR COALESCE(va.max_nee, 0) > 0.1 THEN 4\n   \
+      \            WHEN COALESCE(va.max_dopamine, 0) > 5\n                    OR (COALESCE(va.max_nee,\
+      \ 0) > 0 AND COALESCE(va.max_nee, 0) <= 0.1)\n                    THEN 3\n \
+      \              WHEN COALESCE(va.max_dopamine, 0) > 0\n                    OR\
+      \ COALESCE(va.has_dobutamine, 0) = 1 THEN 2\n               WHEN m.min_map <\
+      \ 70 THEN 1\n               ELSE 0\n           END AS sofa_cardiovascular,\n\
+      \           CASE\n               WHEN g.min_gcs < 6 THEN 4\n               WHEN\
+      \ g.min_gcs BETWEEN 6 AND 9 THEN 3\n               WHEN g.min_gcs BETWEEN 10\
+      \ AND 12 THEN 2\n               WHEN g.min_gcs BETWEEN 13 AND 14 THEN 1\n  \
+      \             ELSE 0\n           END AS sofa_cns,\n           GREATEST(\n  \
+      \             CASE\n                   WHEN clr.max_creatinine >= 5.0 THEN 4\n\
+      \                   WHEN clr.max_creatinine >= 3.5 THEN 3\n                \
+      \   WHEN clr.max_creatinine >= 2.0 THEN 2\n                   WHEN clr.max_creatinine\
+      \ >= 1.2 THEN 1\n                   ELSE 0\n               END,\n          \
+      \     CASE\n                   WHEN i.los >= 0.9 AND uo.uo_events > 0 AND uo.uo_ml\
+      \ < 200 THEN 4\n                   WHEN i.los >= 0.9 AND uo.uo_events > 0 AND\
+      \ uo.uo_ml < 500 THEN 3\n                   ELSE 0\n               END\n   \
+      \        ) AS sofa_renal\n    FROM mimiciv_icu.icustays i\n    LEFT JOIN fio2_24h\
+      \ f ON i.stay_id = f.stay_id\n    LEFT JOIN vent_24h v ON i.stay_id = v.stay_id\n\
+      \    LEFT JOIN pao2_24h p ON i.stay_id = p.stay_id\n    LEFT JOIN spo2_24h s\
+      \ ON i.stay_id = s.stay_id\n    LEFT JOIN coag_liver_renal_labs clr ON i.stay_id\
+      \ = clr.stay_id\n    LEFT JOIN map_24h m ON i.stay_id = m.stay_id\n    LEFT\
+      \ JOIN vaso_24h va ON i.stay_id = va.stay_id\n    LEFT JOIN gcs_24h g ON i.stay_id\
+      \ = g.stay_id\n    LEFT JOIN uo_24h uo ON i.stay_id = uo.stay_id\n)\nSELECT\
+      \ stay_id,\n       sofa_respiration,\n       sofa_coagulation,\n       sofa_liver,\n\
+      \       sofa_cardiovascular,\n       sofa_cns,\n       sofa_renal,\n       (\n\
+      \           sofa_respiration\n           + sofa_coagulation\n           + sofa_liver\n\
+      \           + sofa_cardiovascular\n           + sofa_cns\n           + sofa_renal\n\
+      \       ) AS sofa_24h_total\nFROM organ_scores\nORDER BY stay_id"
+    sql_column_is:
+    - f9cf30f7-9693-4a3b-b8a9-0c5d10cf701d
+    - 16683c56-e155-4617-9b28-6671aca4aa60
+    - 6e25998d-5ad9-4e44-a04f-d64ca492a46b
+    - 83ae8048-1565-4647-b68e-150bff2390ce
+    - c44dfe95-5925-45fd-995c-c1a76698420f
+    - 5e2ee9db-7acd-4c16-b18e-daa9db044c82
+    - ac12b1e9-7975-4c69-b302-c96b588795c6
+    - acac2e02-360d-48ca-8607-0895a3e8b187
+    - 992e33c2-714d-48cb-9c4d-ce1eb62aecd3
+    - 73734a1c-dad7-483e-89ee-2edb066e2a95
+    - a344da41-0655-493c-8b96-f316500ef3f0
+    - a6d8ba4f-c24d-4c33-8ae8-7677aa43146b
+    - 2b413710-bd0b-4e57-a923-8cb6d8233eec
+    - 325db044-334f-4b04-ad73-5d839e18c4b8
+    - f34f831d-a512-4d94-93db-1bc9b20781ce
+    - b3c829e5-8635-4364-9fac-24e700ea6ec4
+    - 7a1848b7-6b5e-4390-8ce5-8ba6cde1255a
+    - 318fe921-0c48-4b75-b827-5d06bfc94f66
+    - 1635dd94-425f-40cb-9ebd-27b9e4c1db5c
+    - e807387f-19bf-409b-9aeb-c9d9028ff4a4
+    - cbbe3a10-823d-4ecd-a41c-223b06692e4a
+    - 097974ee-0a38-4eb6-99e2-c9e4eea00cd0
+    - 92b38057-cb48-4113-ae6c-5ea49833c295
+    - 3eac59b6-3c62-4a06-ab17-15a360e07d75
+    - 1202b69d-6497-48f5-801f-7dc47d152547
+    - f6ef099e-46b9-4133-81b6-5695cd8787a6
   - id: 1fd37ed1-023f-4406-be99-d99ec3b9b123
     name: first_24h_weight_normalized_urine_output_ml_kg_hr
     description: 'First-24h weight-normalized true urine output (mL/kg/hr) per ICU
@@ -7699,6 +8292,272 @@ semantic_layer:
     - 325db044-334f-4b04-ad73-5d839e18c4b8
     - ad89a6c5-8670-41af-9437-849f1f230a6d
     - e807387f-19bf-409b-9aeb-c9d9028ff4a4
+  - id: ecaf4076-c43c-4770-b93a-6ef4a7d41fb7
+    name: sepsis3_physiological_vs_icd_cohort
+    description: Compares physiological Sepsis-3 criteria (Seymour et al. 2016 suspected
+      infection + first-24h 6-organ SOFA >= 2; 83 ICU stays) against administrative
+      ICD-9/ICD-10 coded sepsis or septic shock (26 ICU stays) across all 140 ICU
+      stays at strict stay_id grain. Exposes cohort_concordance_category ('Concordant
+      Sepsis-3 & ICD' [24 stays, 92.3% sensitivity], 'Undercoded Sepsis-3 (No ICD)'
+      [59 stays], 'ICD-Only (SOFA<2 or Late)' [2 stays], 'Non-Sepsis' [55 stays]).
+    sql: "WITH fio2_24h AS (\n    SELECT i.stay_id,\n           MAX(\n           \
+      \    CASE\n                   WHEN ce.valuenum > 1.0 THEN ce.valuenum / 100.0\n\
+      \                   ELSE ce.valuenum\n               END\n           ) AS max_fio2\n\
+      \    FROM mimiciv_icu.icustays i\n    JOIN mimiciv_icu.chartevents ce\n    \
+      \  ON i.stay_id = ce.stay_id\n     AND ce.itemid = 223835\n     AND ce.valuenum\
+      \ > 0\n     AND ce.valuenum <= 100\n     AND ce.charttime >= i.intime\n    \
+      \ AND ce.charttime < i.intime + INTERVAL '24 hours'\n    GROUP BY i.stay_id\n\
+      ),\nvent_24h AS (\n    SELECT DISTINCT i.stay_id\n    FROM mimiciv_icu.icustays\
+      \ i\n    JOIN mimiciv_icu.procedureevents pe\n      ON i.stay_id = pe.stay_id\n\
+      \     AND pe.itemid IN (225792, 225794)\n     AND pe.starttime < i.intime +\
+      \ INTERVAL '24 hours'\n     AND COALESCE(pe.endtime, pe.starttime) >= i.intime\n\
+      ),\npao2_24h AS (\n    SELECT i.stay_id,\n           MIN(le.valuenum) AS min_pao2\n\
+      \    FROM mimiciv_icu.icustays i\n    JOIN mimiciv_hosp.labevents le\n     \
+      \ ON i.subject_id = le.subject_id\n     AND le.itemid = 50821\n     AND le.valuenum\
+      \ > 0\n     AND le.charttime >= i.intime - INTERVAL '6 hours'\n     AND le.charttime\
+      \ < i.intime + INTERVAL '24 hours'\n    GROUP BY i.stay_id\n),\nspo2_24h AS\
+      \ (\n    SELECT i.stay_id,\n           MIN(ce.valuenum) AS min_spo2\n    FROM\
+      \ mimiciv_icu.icustays i\n    JOIN mimiciv_icu.chartevents ce\n      ON i.stay_id\
+      \ = ce.stay_id\n     AND ce.itemid = 220277\n     AND ce.valuenum > 0\n    \
+      \ AND ce.valuenum <= 97\n     AND ce.charttime >= i.intime\n     AND ce.charttime\
+      \ < i.intime + INTERVAL '24 hours'\n    GROUP BY i.stay_id\n),\ncoag_liver_renal_labs\
+      \ AS (\n    SELECT i.stay_id,\n           MIN(CASE WHEN le.itemid = 51265 AND\
+      \ le.valuenum > 0 THEN le.valuenum END)\n               AS min_platelets,\n\
+      \           MAX(CASE WHEN le.itemid = 50885 AND le.valuenum >= 0 THEN le.valuenum\
+      \ END)\n               AS max_bilirubin,\n           MAX(CASE WHEN le.itemid\
+      \ = 50912 AND le.valuenum > 0 THEN le.valuenum END)\n               AS max_creatinine\n\
+      \    FROM mimiciv_icu.icustays i\n    LEFT JOIN mimiciv_hosp.labevents le\n\
+      \      ON i.subject_id = le.subject_id\n     AND le.itemid IN (51265, 50885,\
+      \ 50912)\n     AND le.valuenum IS NOT NULL\n     AND le.charttime >= i.intime\
+      \ - INTERVAL '6 hours'\n     AND le.charttime < i.intime + INTERVAL '24 hours'\n\
+      \    GROUP BY i.stay_id\n),\nmap_24h AS (\n    SELECT i.stay_id,\n         \
+      \  MIN(ce.valuenum) AS min_map\n    FROM mimiciv_icu.icustays i\n    JOIN mimiciv_icu.chartevents\
+      \ ce\n      ON i.stay_id = ce.stay_id\n     AND ce.itemid IN (220052, 220181)\n\
+      \     AND ce.valuenum BETWEEN 1 AND 300\n     AND ce.charttime >= i.intime\n\
+      \     AND ce.charttime < i.intime + INTERVAL '24 hours'\n    GROUP BY i.stay_id\n\
+      ),\nvaso_24h AS (\n    SELECT i.stay_id,\n           MAX(CASE WHEN ie.itemid\
+      \ = 221662 THEN ie.rate ELSE 0 END) AS max_dopamine,\n           MAX(CASE WHEN\
+      \ ie.itemid = 221653 AND ie.rate > 0 THEN 1 ELSE 0 END)\n               AS has_dobutamine,\n\
+      \           MAX(\n               CASE\n                   WHEN ie.itemid IN\
+      \ (221906, 221289) THEN ie.rate\n                   WHEN ie.itemid = 221749\
+      \ THEN ie.rate * 0.1\n                   WHEN ie.itemid = 222315 THEN (ie.rate\
+      \ / 60.0) * 2.5\n                   ELSE 0\n               END\n           )\
+      \ AS max_nee\n    FROM mimiciv_icu.icustays i\n    JOIN mimiciv_icu.inputevents\
+      \ ie\n      ON i.stay_id = ie.stay_id\n     AND ie.itemid IN (221662, 221653,\
+      \ 221289, 221906, 221749, 222315)\n     AND ie.rate > 0\n     AND ie.starttime\
+      \ < i.intime + INTERVAL '24 hours'\n     AND COALESCE(ie.endtime, ie.starttime)\
+      \ >= i.intime\n    GROUP BY i.stay_id\n),\ngcs_points AS (\n    SELECT i.stay_id,\n\
+      \           ce.charttime,\n           MAX(CASE WHEN ce.itemid = 220739 THEN\
+      \ ce.valuenum END) AS gcs_eye,\n           MAX(CASE WHEN ce.itemid = 223900\
+      \ THEN ce.valuenum END) AS gcs_verbal,\n           MAX(CASE WHEN ce.itemid =\
+      \ 223901 THEN ce.valuenum END) AS gcs_motor\n    FROM mimiciv_icu.icustays i\n\
+      \    JOIN mimiciv_icu.chartevents ce\n      ON i.stay_id = ce.stay_id\n    \
+      \ AND ce.itemid IN (220739, 223900, 223901)\n     AND ce.valuenum IS NOT NULL\n\
+      \     AND ce.charttime >= i.intime\n     AND ce.charttime < i.intime + INTERVAL\
+      \ '24 hours'\n    GROUP BY i.stay_id, ce.charttime\n),\ngcs_24h AS (\n    SELECT\
+      \ stay_id,\n           MIN(\n               COALESCE(gcs_eye, 4) + COALESCE(gcs_verbal,\
+      \ 5) + COALESCE(gcs_motor, 6)\n           ) AS min_gcs\n    FROM gcs_points\n\
+      \    GROUP BY stay_id\n),\nuo_24h AS (\n    SELECT i.stay_id,\n           COUNT(oe.itemid)\
+      \ AS uo_events,\n           COALESCE(\n               SUM(CASE WHEN oe.itemid\
+      \ = 227488 THEN -oe.value ELSE oe.value END),\n               0\n          \
+      \ ) AS uo_ml\n    FROM mimiciv_icu.icustays i\n    LEFT JOIN mimiciv_icu.outputevents\
+      \ oe\n      ON i.stay_id = oe.stay_id\n     AND oe.itemid IN (\n         226559,\
+      \ 226560, 226561, 226584, 226563, 226564,\n         226565, 226567, 226557,\
+      \ 226558, 227488, 227489\n     )\n     AND LOWER(oe.valueuom) = 'ml'\n     AND\
+      \ oe.charttime >= i.intime\n     AND oe.charttime < i.intime + INTERVAL '24\
+      \ hours'\n    GROUP BY i.stay_id\n),\nsofa_totals AS (\n    SELECT i.stay_id,\n\
+      \           (\n               GREATEST(\n                   CASE\n         \
+      \              WHEN p.min_pao2 IS NULL THEN 0\n                       WHEN (p.min_pao2\
+      \ / COALESCE(f.max_fio2, 0.21)) < 100\n                            AND v.stay_id\
+      \ IS NOT NULL THEN 4\n                       WHEN (p.min_pao2 / COALESCE(f.max_fio2,\
+      \ 0.21)) < 200\n                            AND v.stay_id IS NOT NULL THEN 3\n\
+      \                       WHEN (p.min_pao2 / COALESCE(f.max_fio2, 0.21)) < 300\
+      \ THEN 2\n                       WHEN (p.min_pao2 / COALESCE(f.max_fio2, 0.21))\
+      \ < 400 THEN 1\n                       ELSE 0\n                   END,\n   \
+      \                CASE\n                       WHEN s.min_spo2 IS NULL THEN 0\n\
+      \                       WHEN (s.min_spo2 / COALESCE(f.max_fio2, 0.21)) < 148\n\
+      \                            AND v.stay_id IS NOT NULL THEN 4\n            \
+      \           WHEN (s.min_spo2 / COALESCE(f.max_fio2, 0.21)) < 221\n         \
+      \                   AND v.stay_id IS NOT NULL THEN 3\n                     \
+      \  WHEN (s.min_spo2 / COALESCE(f.max_fio2, 0.21)) < 315 THEN 2\n           \
+      \            WHEN (s.min_spo2 / COALESCE(f.max_fio2, 0.21)) < 357 THEN 1\n \
+      \                      ELSE 0\n                   END\n               )\n  \
+      \             + CASE\n                   WHEN clr.min_platelets < 20 THEN 4\n\
+      \                   WHEN clr.min_platelets < 50 THEN 3\n                   WHEN\
+      \ clr.min_platelets < 100 THEN 2\n                   WHEN clr.min_platelets\
+      \ < 150 THEN 1\n                   ELSE 0\n               END\n            \
+      \   + CASE\n                   WHEN clr.max_bilirubin >= 12.0 THEN 4\n     \
+      \              WHEN clr.max_bilirubin >= 6.0 THEN 3\n                   WHEN\
+      \ clr.max_bilirubin >= 2.0 THEN 2\n                   WHEN clr.max_bilirubin\
+      \ >= 1.2 THEN 1\n                   ELSE 0\n               END\n           \
+      \    + CASE\n                   WHEN COALESCE(va.max_dopamine, 0) > 15\n   \
+      \                     OR COALESCE(va.max_nee, 0) > 0.1 THEN 4\n            \
+      \       WHEN COALESCE(va.max_dopamine, 0) > 5\n                        OR (COALESCE(va.max_nee,\
+      \ 0) > 0 AND COALESCE(va.max_nee, 0) <= 0.1)\n                        THEN 3\n\
+      \                   WHEN COALESCE(va.max_dopamine, 0) > 0\n                \
+      \        OR COALESCE(va.has_dobutamine, 0) = 1 THEN 2\n                   WHEN\
+      \ m.min_map < 70 THEN 1\n                   ELSE 0\n               END\n   \
+      \            + CASE\n                   WHEN g.min_gcs < 6 THEN 4\n        \
+      \           WHEN g.min_gcs BETWEEN 6 AND 9 THEN 3\n                   WHEN g.min_gcs\
+      \ BETWEEN 10 AND 12 THEN 2\n                   WHEN g.min_gcs BETWEEN 13 AND\
+      \ 14 THEN 1\n                   ELSE 0\n               END\n               +\
+      \ GREATEST(\n                   CASE\n                       WHEN clr.max_creatinine\
+      \ >= 5.0 THEN 4\n                       WHEN clr.max_creatinine >= 3.5 THEN\
+      \ 3\n                       WHEN clr.max_creatinine >= 2.0 THEN 2\n        \
+      \               WHEN clr.max_creatinine >= 1.2 THEN 1\n                    \
+      \   ELSE 0\n                   END,\n                   CASE\n             \
+      \          WHEN i.los >= 0.9 AND uo.uo_events > 0 AND uo.uo_ml < 200 THEN 4\n\
+      \                       WHEN i.los >= 0.9 AND uo.uo_events > 0 AND uo.uo_ml\
+      \ < 500 THEN 3\n                       ELSE 0\n                   END\n    \
+      \           )\n           ) AS sofa_24h_total\n    FROM mimiciv_icu.icustays\
+      \ i\n    LEFT JOIN fio2_24h f ON i.stay_id = f.stay_id\n    LEFT JOIN vent_24h\
+      \ v ON i.stay_id = v.stay_id\n    LEFT JOIN pao2_24h p ON i.stay_id = p.stay_id\n\
+      \    LEFT JOIN spo2_24h s ON i.stay_id = s.stay_id\n    LEFT JOIN coag_liver_renal_labs\
+      \ clr ON i.stay_id = clr.stay_id\n    LEFT JOIN map_24h m ON i.stay_id = m.stay_id\n\
+      \    LEFT JOIN vaso_24h va ON i.stay_id = va.stay_id\n    LEFT JOIN gcs_24h\
+      \ g ON i.stay_id = g.stay_id\n    LEFT JOIN uo_24h uo ON i.stay_id = uo.stay_id\n\
+      ),\nabx_events AS (\n    SELECT i.stay_id,\n           ie.starttime AS abx_time\n\
+      \    FROM mimiciv_icu.icustays i\n    JOIN mimiciv_icu.inputevents ie\n    \
+      \  ON i.stay_id = ie.stay_id\n     AND ie.ordercategoryname = '08-Antibiotics\
+      \ (IV)'\n     AND ie.starttime IS NOT NULL\n    UNION\n    SELECT i.stay_id,\n\
+      \           pr.starttime AS abx_time\n    FROM mimiciv_icu.icustays i\n    JOIN\
+      \ mimiciv_hosp.prescriptions pr\n      ON i.subject_id = pr.subject_id\n   \
+      \  AND pr.starttime IS NOT NULL\n     AND (\n         UPPER(COALESCE(pr.route,\
+      \ '')) LIKE 'IV%'\n         OR UPPER(COALESCE(pr.route, '')) = 'PO'\n     )\n\
+      \     AND pr.drug NOT ILIKE '%neomycin%'\n     AND pr.drug NOT ILIKE '%vancomycin\
+      \ oral%'\n     AND pr.drug ILIKE ANY(ARRAY[\n         '%cillin%', '%cef%', '%ceph%',\
+      \ '%penem%', '%vancomycin%',\n         '%azithromycin%', '%clarithromycin%',\
+      \ '%clindamycin%',\n         '%tobramycin%', '%gentamicin%', '%amikacin%', '%floxacin%',\n\
+      \         '%cycline%', '%sulfameth%', '%trimethoprim%', '%bactrim%',\n     \
+      \    '%linezolid%', '%daptomycin%', '%aztreonam%', '%metronidazole%',\n    \
+      \     '%fluconazole%', '%voriconazole%', '%micafungin%',\n         '%caspofungin%',\
+      \ '%amphotericin%'\n     ])\n),\ncult_events AS (\n    SELECT i.stay_id,\n \
+      \          COALESCE(me.charttime, me.chartdate::timestamp) AS cult_time\n  \
+      \  FROM mimiciv_icu.icustays i\n    JOIN mimiciv_hosp.microbiologyevents me\n\
+      \      ON i.subject_id = me.subject_id\n     AND COALESCE(me.charttime, me.chartdate::timestamp)\
+      \ IS NOT NULL\n),\nsuspected_inf AS (\n    SELECT i.stay_id,\n           BOOL_OR(p.onset_time\
+      \ IS NOT NULL) AS suspected_infection_flag\n    FROM mimiciv_icu.icustays i\n\
+      \    LEFT JOIN (\n        SELECT a.stay_id,\n               LEAST(a.abx_time,\
+      \ c.cult_time) AS onset_time\n        FROM abx_events a\n        JOIN cult_events\
+      \ c ON a.stay_id = c.stay_id\n        WHERE (\n            (a.abx_time >= c.cult_time\
+      \ AND a.abx_time <= c.cult_time + INTERVAL '72 hours')\n            OR\n   \
+      \         (c.cult_time >= a.abx_time AND c.cult_time <= a.abx_time + INTERVAL\
+      \ '24 hours')\n        )\n    ) p\n      ON i.stay_id = p.stay_id\n     AND\
+      \ p.onset_time >= i.intime - INTERVAL '48 hours'\n     AND p.onset_time <= i.outtime\n\
+      \    GROUP BY i.stay_id\n),\nsepsis_icd_hadms AS (\n    SELECT DISTINCT d.hadm_id\n\
+      \    FROM mimiciv_hosp.diagnoses_icd d\n    JOIN mimiciv_hosp.d_icd_diagnoses\
+      \ dd\n      ON d.icd_code = dd.icd_code\n     AND d.icd_version = dd.icd_version\n\
+      \    WHERE LOWER(dd.long_title) LIKE '%sepsis%'\n       OR LOWER(dd.long_title)\
+      \ LIKE '%septic shock%'\n)\nSELECT i.stay_id,\n       st.sofa_24h_total,\n \
+      \      si.suspected_infection_flag,\n       (si.suspected_infection_flag AND\
+      \ st.sofa_24h_total >= 2)\n           AS sepsis3_physiological_flag,\n     \
+      \  (icd.hadm_id IS NOT NULL) AS sepsis_icd_coded_flag,\n       CASE\n      \
+      \     WHEN (si.suspected_infection_flag AND st.sofa_24h_total >= 2)\n      \
+      \          AND icd.hadm_id IS NOT NULL\n               THEN 'Concordant Sepsis-3\
+      \ & ICD'\n           WHEN (si.suspected_infection_flag AND st.sofa_24h_total\
+      \ >= 2)\n                AND icd.hadm_id IS NULL\n               THEN 'Undercoded\
+      \ Sepsis-3 (No ICD)'\n           WHEN NOT (si.suspected_infection_flag AND st.sofa_24h_total\
+      \ >= 2)\n                AND icd.hadm_id IS NOT NULL\n               THEN 'ICD-Only\
+      \ (SOFA<2 or Late)'\n           ELSE 'Non-Sepsis'\n       END AS cohort_concordance_category\n\
+      FROM mimiciv_icu.icustays i\nJOIN sofa_totals st ON i.stay_id = st.stay_id\n\
+      JOIN suspected_inf si ON i.stay_id = si.stay_id\nLEFT JOIN sepsis_icd_hadms\
+      \ icd ON i.hadm_id = icd.hadm_id\nORDER BY i.stay_id"
+    sql_column_is:
+    - 0afef5f9-6683-4427-b6a0-70d32cd16b9e
+    - f9cf30f7-9693-4a3b-b8a9-0c5d10cf701d
+    - 239de775-0ecc-422a-b1ea-927d91b244a6
+    - 2db50a02-6d53-47e3-8397-bf23c39b3261
+    - 16683c56-e155-4617-9b28-6671aca4aa60
+    - 6e25998d-5ad9-4e44-a04f-d64ca492a46b
+    - 83ae8048-1565-4647-b68e-150bff2390ce
+    - c44dfe95-5925-45fd-995c-c1a76698420f
+    - 5e2ee9db-7acd-4c16-b18e-daa9db044c82
+    - ac12b1e9-7975-4c69-b302-c96b588795c6
+    - 5d17af07-dbc4-4bc1-b9d8-ab9975a1a03e
+    - acac2e02-360d-48ca-8607-0895a3e8b187
+    - 992e33c2-714d-48cb-9c4d-ce1eb62aecd3
+    - 4e08eeaa-6631-4d7c-b6a6-a745e2dd53ad
+    - ff23f951-6fc5-4ca2-89a6-153c9168d668
+    - 73734a1c-dad7-483e-89ee-2edb066e2a95
+    - a344da41-0655-493c-8b96-f316500ef3f0
+    - a6d8ba4f-c24d-4c33-8ae8-7677aa43146b
+    - 79480575-4429-4e88-8e14-ac9050a0b0bb
+    - 2b413710-bd0b-4e57-a923-8cb6d8233eec
+    - 325db044-334f-4b04-ad73-5d839e18c4b8
+    - 5c6747bb-b4ef-40cb-9f5d-c328d453977e
+    - f34f831d-a512-4d94-93db-1bc9b20781ce
+    - 792e0c57-4b11-4f8c-a04d-d40380acac4c
+    - 5e10bfd0-4df5-4dea-82fe-3c86a78fa2dc
+    - db917da3-b443-4d8d-b80a-9250fdf85c54
+    - b3c829e5-8635-4364-9fac-24e700ea6ec4
+    - 7a1848b7-6b5e-4390-8ce5-8ba6cde1255a
+    - 318fe921-0c48-4b75-b827-5d06bfc94f66
+    - 52ac90fc-0820-4f16-8891-59655fc956bc
+    - 1635dd94-425f-40cb-9ebd-27b9e4c1db5c
+    - e807387f-19bf-409b-9aeb-c9d9028ff4a4
+    - cbbe3a10-823d-4ecd-a41c-223b06692e4a
+    - 097974ee-0a38-4eb6-99e2-c9e4eea00cd0
+    - 92b38057-cb48-4113-ae6c-5ea49833c295
+    - 3eac59b6-3c62-4a06-ab17-15a360e07d75
+    - f268e835-a4d5-4d76-950d-417230a9d0fc
+    - 1202b69d-6497-48f5-801f-7dc47d152547
+    - 936db1d0-db85-47d5-81c3-918a93bf924e
+    - 10e79ae4-85c7-4462-a197-68aabd36b2b0
+    - f6ef099e-46b9-4133-81b6-5695cd8787a6
+    - 5bdf15a8-f1b4-499e-8863-92830fa640a0
+  - id: 6eb6f6be-a884-4e50-9c41-0de4a0e79ec1
+    name: sepsis3_suspected_infection_onset
+    description: 'Sepsis-3 suspected infection flag and onset timestamp per ICU stay
+      (Seymour et al., JAMA 2016; 140 unique stay_ids, 89 positive): pairs systemic
+      antimicrobial administration (inputevents ordercategoryname = ''08-Antibiotics
+      (IV)'' UNION systemic IV/PO prescriptions, excluding non-absorbable oral vancomycin/neomycin
+      and PPIs) with microbiologyevents specimen collection (COALESCE(charttime, chartdate::timestamp))
+      within the canonical [-24h, +72h] culture-to-antibiotic window, retaining episodes
+      with onset in [intime - 48h, outtime].'
+    sql: "WITH abx_events AS (\n    SELECT i.stay_id,\n           ie.starttime AS\
+      \ abx_time\n    FROM mimiciv_icu.icustays i\n    JOIN mimiciv_icu.inputevents\
+      \ ie\n      ON i.stay_id = ie.stay_id\n     AND ie.ordercategoryname = '08-Antibiotics\
+      \ (IV)'\n     AND ie.starttime IS NOT NULL\n    UNION\n    SELECT i.stay_id,\n\
+      \           pr.starttime AS abx_time\n    FROM mimiciv_icu.icustays i\n    JOIN\
+      \ mimiciv_hosp.prescriptions pr\n      ON i.subject_id = pr.subject_id\n   \
+      \  AND pr.starttime IS NOT NULL\n     AND (\n         UPPER(COALESCE(pr.route,\
+      \ '')) LIKE 'IV%'\n         OR UPPER(COALESCE(pr.route, '')) = 'PO'\n     )\n\
+      \     AND pr.drug NOT ILIKE '%neomycin%'\n     AND pr.drug NOT ILIKE '%vancomycin\
+      \ oral%'\n     AND pr.drug ILIKE ANY(ARRAY[\n         '%cillin%', '%cef%', '%ceph%',\
+      \ '%penem%', '%vancomycin%',\n         '%azithromycin%', '%clarithromycin%',\
+      \ '%clindamycin%',\n         '%tobramycin%', '%gentamicin%', '%amikacin%', '%floxacin%',\n\
+      \         '%cycline%', '%sulfameth%', '%trimethoprim%', '%bactrim%',\n     \
+      \    '%linezolid%', '%daptomycin%', '%aztreonam%', '%metronidazole%',\n    \
+      \     '%fluconazole%', '%voriconazole%', '%micafungin%',\n         '%caspofungin%',\
+      \ '%amphotericin%'\n     ])\n),\ncult_events AS (\n    SELECT i.stay_id,\n \
+      \          COALESCE(me.charttime, me.chartdate::timestamp) AS cult_time\n  \
+      \  FROM mimiciv_icu.icustays i\n    JOIN mimiciv_hosp.microbiologyevents me\n\
+      \      ON i.subject_id = me.subject_id\n     AND COALESCE(me.charttime, me.chartdate::timestamp)\
+      \ IS NOT NULL\n),\npaired_episodes AS (\n    SELECT a.stay_id,\n           LEAST(a.abx_time,\
+      \ c.cult_time) AS onset_time\n    FROM abx_events a\n    JOIN cult_events c\
+      \ ON a.stay_id = c.stay_id\n    WHERE (\n        (a.abx_time >= c.cult_time\
+      \ AND a.abx_time <= c.cult_time + INTERVAL '72 hours')\n        OR\n       \
+      \ (c.cult_time >= a.abx_time AND c.cult_time <= a.abx_time + INTERVAL '24 hours')\n\
+      \    )\n)\nSELECT i.stay_id,\n       (MIN(p.onset_time) IS NOT NULL) AS suspected_infection_flag,\n\
+      \       MIN(p.onset_time) AS suspected_infection_time\nFROM mimiciv_icu.icustays\
+      \ i\nLEFT JOIN paired_episodes p\n  ON i.stay_id = p.stay_id\n AND p.onset_time\
+      \ >= i.intime - INTERVAL '48 hours'\n AND p.onset_time <= i.outtime\nGROUP BY\
+      \ i.stay_id\nORDER BY i.stay_id"
+    sql_column_is:
+    - a6d8ba4f-c24d-4c33-8ae8-7677aa43146b
+    - 0afef5f9-6683-4427-b6a0-70d32cd16b9e
+    - 79480575-4429-4e88-8e14-ac9050a0b0bb
+    - 5d17af07-dbc4-4bc1-b9d8-ab9975a1a03e
+    - e807387f-19bf-409b-9aeb-c9d9028ff4a4
+    - 325db044-334f-4b04-ad73-5d839e18c4b8
+    - 2db50a02-6d53-47e3-8397-bf23c39b3261
+    - 5e10bfd0-4df5-4dea-82fe-3c86a78fa2dc
+    - ff23f951-6fc5-4ca2-89a6-153c9168d668
+    - 16683c56-e155-4617-9b28-6671aca4aa60
+    - 5c6747bb-b4ef-40cb-9f5d-c328d453977e
+    - 10e79ae4-85c7-4462-a197-68aabd36b2b0
+    - a344da41-0655-493c-8b96-f316500ef3f0
+    - 5bdf15a8-f1b4-499e-8863-92830fa640a0
   - id: 5cc15462-c1e9-4581-827b-323f59eddc5c
     name: sepsis_icu_cohort_flag
     description: Flags ICU stays with administrative ICD-Coded Sepsis or Septic Shock

@@ -14,7 +14,7 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from chartspec.ontology.pack import load_clinical_pack  # noqa: E402
+from chartspec.ontology.pack import load_clinical_pack_with_addons  # noqa: E402
 from scripts.seed_clinical_db import _default_db_url  # noqa: E402
 
 OUT_PATH = ROOT_DIR / "web" / "src" / "data" / "demoPresets.json"
@@ -62,7 +62,10 @@ def _validate_graph_integrity(spec: dict[str, Any]) -> None:
 
 
 def build_presets() -> dict[str, Any]:
-    pack = load_clinical_pack(ROOT_DIR / "ontology" / "clinical_pack.spec.yaml")
+    pack = load_clinical_pack_with_addons(
+        ROOT_DIR / "ontology" / "clinical_pack.spec.yaml",
+        ["sepsis3_sofa"],
+    )
     receipt_path = ROOT_DIR / "ontology" / "provenance_receipt.json"
     receipt = (
         json.loads(receipt_path.read_text(encoding="utf-8"))
@@ -112,6 +115,459 @@ def build_presets() -> dict[str, Any]:
         return out
 
     specs = [
+        {
+            "id": "sepsis3-vs-icd-sepsis",
+            "title": "Physiological Sepsis-3 (SOFA >= 2) vs ICD-Coded Sepsis",
+            "category": "clinical_logic",
+            "question": (
+                "Compare physiological Sepsis-3 (first-24h 6-organ SOFA >= 2 + Seymour "
+                "[-24h, +72h] suspected infection) against administrative ICD-coded sepsis "
+                "across all 140 ICU stays."
+            ),
+            "silent_trap_avoided": (
+                "Scores all 6 SOFA organ systems (normalizing FiO2 21..100 -> 0.21..1.0, "
+                "filtering MAP 220052 artifacts 1..300 mmHg, converting Vasopressin/Phenylephrine "
+                "NEE, summing GCS 220739/223900/223901, subtracting GU irrigant 227488) and pairs "
+                "systemic IV/PO antibiotics with cultures in [-24h, +72h] — uncovering 83 "
+                "physiological Sepsis-3 stays vs 26 ICD-coded stays (59 under-coded Sepsis-3 "
+                "stays missed by billing codes)."
+            ),
+            "sql_code": """WITH fio2_24h AS (
+  SELECT i.stay_id,
+         MAX(CASE WHEN ce.valuenum > 1.0 THEN ce.valuenum / 100.0 ELSE ce.valuenum END) AS max_fio2
+  FROM mimiciv_icu.icustays i
+  JOIN mimiciv_icu.chartevents ce
+    ON i.stay_id = ce.stay_id AND ce.itemid = 223835
+   AND ce.valuenum > 0 AND ce.valuenum <= 100
+   AND ce.charttime >= i.intime AND ce.charttime < i.intime + INTERVAL '24 hours'
+  GROUP BY i.stay_id
+),
+vent_24h AS (
+  SELECT DISTINCT i.stay_id
+  FROM mimiciv_icu.icustays i
+  JOIN mimiciv_icu.procedureevents pe
+    ON i.stay_id = pe.stay_id AND pe.itemid IN (225792, 225794)
+   AND pe.starttime < i.intime + INTERVAL '24 hours'
+   AND COALESCE(pe.endtime, pe.starttime) >= i.intime
+),
+pao2_24h AS (
+  SELECT i.stay_id, MIN(le.valuenum) AS min_pao2
+  FROM mimiciv_icu.icustays i
+  JOIN mimiciv_hosp.labevents le
+    ON i.subject_id = le.subject_id AND le.itemid = 50821 AND le.valuenum > 0
+   AND le.charttime >= i.intime - INTERVAL '6 hours'
+   AND le.charttime < i.intime + INTERVAL '24 hours'
+  GROUP BY i.stay_id
+),
+spo2_24h AS (
+  SELECT i.stay_id, MIN(ce.valuenum) AS min_spo2
+  FROM mimiciv_icu.icustays i
+  JOIN mimiciv_icu.chartevents ce
+    ON i.stay_id = ce.stay_id AND ce.itemid = 220277
+   AND ce.valuenum > 0 AND ce.valuenum <= 97
+   AND ce.charttime >= i.intime AND ce.charttime < i.intime + INTERVAL '24 hours'
+  GROUP BY i.stay_id
+),
+coag_liver_renal_labs AS (
+  SELECT i.stay_id,
+         MIN(CASE WHEN le.itemid = 51265 AND le.valuenum > 0 THEN le.valuenum END)
+           AS min_platelets,
+         MAX(CASE WHEN le.itemid = 50885 AND le.valuenum >= 0 THEN le.valuenum END)
+           AS max_bilirubin,
+         MAX(CASE WHEN le.itemid = 50912 AND le.valuenum > 0 THEN le.valuenum END)
+           AS max_creatinine
+  FROM mimiciv_icu.icustays i
+  LEFT JOIN mimiciv_hosp.labevents le
+    ON i.subject_id = le.subject_id AND le.itemid IN (51265, 50885, 50912)
+   AND le.valuenum IS NOT NULL
+   AND le.charttime >= i.intime - INTERVAL '6 hours'
+   AND le.charttime < i.intime + INTERVAL '24 hours'
+  GROUP BY i.stay_id
+),
+map_24h AS (
+  SELECT i.stay_id, MIN(ce.valuenum) AS min_map
+  FROM mimiciv_icu.icustays i
+  JOIN mimiciv_icu.chartevents ce
+    ON i.stay_id = ce.stay_id AND ce.itemid IN (220052, 220181)
+   AND ce.valuenum BETWEEN 1 AND 300
+   AND ce.charttime >= i.intime AND ce.charttime < i.intime + INTERVAL '24 hours'
+  GROUP BY i.stay_id
+),
+vaso_24h AS (
+  SELECT i.stay_id,
+         MAX(CASE WHEN ie.itemid = 221662 THEN ie.rate ELSE 0 END) AS max_dopamine,
+         MAX(CASE WHEN ie.itemid = 221653 AND ie.rate > 0 THEN 1 ELSE 0 END) AS has_dobutamine,
+         MAX(CASE
+               WHEN ie.itemid IN (221906, 221289) THEN ie.rate
+               WHEN ie.itemid = 221749 THEN ie.rate * 0.1
+               WHEN ie.itemid = 222315 THEN (ie.rate / 60.0) * 2.5
+               ELSE 0
+             END) AS max_nee
+  FROM mimiciv_icu.icustays i
+  JOIN mimiciv_icu.inputevents ie
+    ON i.stay_id = ie.stay_id
+   AND ie.itemid IN (221662, 221653, 221289, 221906, 221749, 222315)
+   AND ie.rate > 0
+   AND ie.starttime < i.intime + INTERVAL '24 hours'
+   AND COALESCE(ie.endtime, ie.starttime) >= i.intime
+  GROUP BY i.stay_id
+),
+gcs_points AS (
+  SELECT i.stay_id, ce.charttime,
+         MAX(CASE WHEN ce.itemid = 220739 THEN ce.valuenum END) AS gcs_eye,
+         MAX(CASE WHEN ce.itemid = 223900 THEN ce.valuenum END) AS gcs_verbal,
+         MAX(CASE WHEN ce.itemid = 223901 THEN ce.valuenum END) AS gcs_motor
+  FROM mimiciv_icu.icustays i
+  JOIN mimiciv_icu.chartevents ce
+    ON i.stay_id = ce.stay_id AND ce.itemid IN (220739, 223900, 223901)
+   AND ce.valuenum IS NOT NULL
+   AND ce.charttime >= i.intime AND ce.charttime < i.intime + INTERVAL '24 hours'
+  GROUP BY i.stay_id, ce.charttime
+),
+gcs_24h AS (
+  SELECT stay_id,
+         MIN(COALESCE(gcs_eye, 4) + COALESCE(gcs_verbal, 5) + COALESCE(gcs_motor, 6)) AS min_gcs
+  FROM gcs_points
+  GROUP BY stay_id
+),
+uo_24h AS (
+  SELECT i.stay_id,
+         COUNT(oe.itemid) AS uo_events,
+         COALESCE(SUM(CASE WHEN oe.itemid = 227488 THEN -oe.value ELSE oe.value END), 0) AS uo_ml
+  FROM mimiciv_icu.icustays i
+  LEFT JOIN mimiciv_icu.outputevents oe
+    ON i.stay_id = oe.stay_id
+   AND oe.itemid IN (
+       226559, 226560, 226561, 226584, 226563, 226564,
+       226565, 226567, 226557, 226558, 227488, 227489
+   )
+   AND LOWER(oe.valueuom) = 'ml'
+   AND oe.charttime >= i.intime AND oe.charttime < i.intime + INTERVAL '24 hours'
+  GROUP BY i.stay_id
+),
+sofa_totals AS (
+  SELECT i.stay_id,
+         (
+           GREATEST(
+             CASE
+               WHEN p.min_pao2 IS NULL THEN 0
+               WHEN (p.min_pao2 / COALESCE(f.max_fio2, 0.21)) < 100 AND v.stay_id IS NOT NULL THEN 4
+               WHEN (p.min_pao2 / COALESCE(f.max_fio2, 0.21)) < 200 AND v.stay_id IS NOT NULL THEN 3
+               WHEN (p.min_pao2 / COALESCE(f.max_fio2, 0.21)) < 300 THEN 2
+               WHEN (p.min_pao2 / COALESCE(f.max_fio2, 0.21)) < 400 THEN 1
+               ELSE 0
+             END,
+             CASE
+               WHEN s.min_spo2 IS NULL THEN 0
+               WHEN (s.min_spo2 / COALESCE(f.max_fio2, 0.21)) < 148 AND v.stay_id IS NOT NULL THEN 4
+               WHEN (s.min_spo2 / COALESCE(f.max_fio2, 0.21)) < 221 AND v.stay_id IS NOT NULL THEN 3
+               WHEN (s.min_spo2 / COALESCE(f.max_fio2, 0.21)) < 315 THEN 2
+               WHEN (s.min_spo2 / COALESCE(f.max_fio2, 0.21)) < 357 THEN 1
+               ELSE 0
+             END
+           )
+           + CASE
+               WHEN clr.min_platelets < 20 THEN 4
+               WHEN clr.min_platelets < 50 THEN 3
+               WHEN clr.min_platelets < 100 THEN 2
+               WHEN clr.min_platelets < 150 THEN 1
+               ELSE 0
+             END
+           + CASE
+               WHEN clr.max_bilirubin >= 12.0 THEN 4
+               WHEN clr.max_bilirubin >= 6.0 THEN 3
+               WHEN clr.max_bilirubin >= 2.0 THEN 2
+               WHEN clr.max_bilirubin >= 1.2 THEN 1
+               ELSE 0
+             END
+           + CASE
+               WHEN COALESCE(va.max_dopamine, 0) > 15
+                    OR COALESCE(va.max_nee, 0) > 0.1 THEN 4
+               WHEN COALESCE(va.max_dopamine, 0) > 5
+                    OR (COALESCE(va.max_nee, 0) > 0 AND COALESCE(va.max_nee, 0) <= 0.1)
+                 THEN 3
+               WHEN COALESCE(va.max_dopamine, 0) > 0
+                    OR COALESCE(va.has_dobutamine, 0) = 1 THEN 2
+               WHEN m.min_map < 70 THEN 1
+               ELSE 0
+             END
+           + CASE
+               WHEN g.min_gcs < 6 THEN 4
+               WHEN g.min_gcs BETWEEN 6 AND 9 THEN 3
+               WHEN g.min_gcs BETWEEN 10 AND 12 THEN 2
+               WHEN g.min_gcs BETWEEN 13 AND 14 THEN 1
+               ELSE 0
+             END
+           + GREATEST(
+               CASE
+                 WHEN clr.max_creatinine >= 5.0 THEN 4
+                 WHEN clr.max_creatinine >= 3.5 THEN 3
+                 WHEN clr.max_creatinine >= 2.0 THEN 2
+                 WHEN clr.max_creatinine >= 1.2 THEN 1
+                 ELSE 0
+               END,
+               CASE
+                 WHEN i.los >= 0.9 AND uo.uo_events > 0 AND uo.uo_ml < 200 THEN 4
+                 WHEN i.los >= 0.9 AND uo.uo_events > 0 AND uo.uo_ml < 500 THEN 3
+                 ELSE 0
+               END
+             )
+         ) AS sofa_24h_total
+  FROM mimiciv_icu.icustays i
+  LEFT JOIN fio2_24h f ON i.stay_id = f.stay_id
+  LEFT JOIN vent_24h v ON i.stay_id = v.stay_id
+  LEFT JOIN pao2_24h p ON i.stay_id = p.stay_id
+  LEFT JOIN spo2_24h s ON i.stay_id = s.stay_id
+  LEFT JOIN coag_liver_renal_labs clr ON i.stay_id = clr.stay_id
+  LEFT JOIN map_24h m ON i.stay_id = m.stay_id
+  LEFT JOIN vaso_24h va ON i.stay_id = va.stay_id
+  LEFT JOIN gcs_24h g ON i.stay_id = g.stay_id
+  LEFT JOIN uo_24h uo ON i.stay_id = uo.stay_id
+),
+abx_events AS (
+  SELECT i.stay_id, ie.starttime AS abx_time
+  FROM mimiciv_icu.icustays i
+  JOIN mimiciv_icu.inputevents ie
+    ON i.stay_id = ie.stay_id
+   AND ie.ordercategoryname = '08-Antibiotics (IV)'
+   AND ie.starttime IS NOT NULL
+  UNION
+  SELECT i.stay_id, pr.starttime AS abx_time
+  FROM mimiciv_icu.icustays i
+  JOIN mimiciv_hosp.prescriptions pr
+    ON i.subject_id = pr.subject_id
+   AND pr.starttime IS NOT NULL
+   AND (UPPER(COALESCE(pr.route, '')) LIKE 'IV%' OR UPPER(COALESCE(pr.route, '')) = 'PO')
+   AND pr.drug NOT ILIKE '%neomycin%'
+   AND pr.drug NOT ILIKE '%vancomycin oral%'
+   AND pr.drug ILIKE ANY(ARRAY[
+       '%cillin%', '%cef%', '%ceph%', '%penem%', '%vancomycin%',
+       '%azithromycin%', '%clarithromycin%', '%clindamycin%',
+       '%tobramycin%', '%gentamicin%', '%amikacin%', '%floxacin%',
+       '%cycline%', '%sulfameth%', '%trimethoprim%', '%bactrim%',
+       '%linezolid%', '%daptomycin%', '%aztreonam%', '%metronidazole%',
+       '%fluconazole%', '%voriconazole%', '%micafungin%',
+       '%caspofungin%', '%amphotericin%'
+   ])
+),
+cult_events AS (
+  SELECT i.stay_id, COALESCE(me.charttime, me.chartdate::timestamp) AS cult_time
+  FROM mimiciv_icu.icustays i
+  JOIN mimiciv_hosp.microbiologyevents me
+    ON i.subject_id = me.subject_id
+   AND COALESCE(me.charttime, me.chartdate::timestamp) IS NOT NULL
+),
+suspected_inf AS (
+  SELECT i.stay_id, BOOL_OR(p.onset_time IS NOT NULL) AS suspected_infection_flag
+  FROM mimiciv_icu.icustays i
+  LEFT JOIN (
+    SELECT a.stay_id, LEAST(a.abx_time, c.cult_time) AS onset_time
+    FROM abx_events a
+    JOIN cult_events c ON a.stay_id = c.stay_id
+    WHERE (a.abx_time >= c.cult_time AND a.abx_time <= c.cult_time + INTERVAL '72 hours')
+       OR (c.cult_time >= a.abx_time AND c.cult_time <= a.abx_time + INTERVAL '24 hours')
+  ) p
+    ON i.stay_id = p.stay_id
+   AND p.onset_time >= i.intime - INTERVAL '48 hours'
+   AND p.onset_time <= i.outtime
+  GROUP BY i.stay_id
+),
+sepsis_icd_hadms AS (
+  SELECT DISTINCT d.hadm_id
+  FROM mimiciv_hosp.diagnoses_icd d
+  JOIN mimiciv_hosp.d_icd_diagnoses dd
+    ON d.icd_code = dd.icd_code AND d.icd_version = dd.icd_version
+  WHERE LOWER(dd.long_title) LIKE '%sepsis%'
+     OR LOWER(dd.long_title) LIKE '%septic shock%'
+),
+classified AS (
+  SELECT i.stay_id,
+         i.subject_id,
+         i.intime,
+         st.sofa_24h_total,
+         CASE
+           WHEN (si.suspected_infection_flag AND st.sofa_24h_total >= 2)
+                AND icd.hadm_id IS NULL
+             THEN 'Undercoded Sepsis-3 (No ICD)'
+           WHEN (si.suspected_infection_flag AND st.sofa_24h_total >= 2)
+                AND icd.hadm_id IS NOT NULL
+             THEN 'Concordant Sepsis-3 & ICD'
+           WHEN NOT (si.suspected_infection_flag AND st.sofa_24h_total >= 2)
+                AND icd.hadm_id IS NOT NULL
+             THEN 'ICD-Only (SOFA<2 or Late)'
+           ELSE 'Non-Sepsis'
+         END AS cohort_concordance_category
+  FROM mimiciv_icu.icustays i
+  JOIN sofa_totals st ON i.stay_id = st.stay_id
+  JOIN suspected_inf si ON i.stay_id = si.stay_id
+  LEFT JOIN sepsis_icd_hadms icd ON i.hadm_id = icd.hadm_id
+)
+SELECT c.cohort_concordance_category,
+       COUNT(*) AS stay_count,
+       ROUND(AVG(c.sofa_24h_total)::numeric, 2) AS mean_sofa_24h,
+       ROUND(AVG(
+         CASE
+           WHEN p.dod IS NOT NULL AND p.dod::timestamp <= c.intime + INTERVAL '28 days'
+             THEN 100.0
+           ELSE 0.0
+         END
+       )::numeric, 1) AS mortality_28d_pct
+FROM classified c
+JOIN mimiciv_hosp.patients p ON c.subject_id = p.subject_id
+GROUP BY c.cohort_concordance_category
+ORDER BY CASE c.cohort_concordance_category
+           WHEN 'Undercoded Sepsis-3 (No ICD)' THEN 1
+           WHEN 'Concordant Sepsis-3 & ICD' THEN 2
+           WHEN 'ICD-Only (SOFA<2 or Late)' THEN 3
+           ELSE 4
+         END;""",
+            "chart": {
+                "title": "Physiological Sepsis-3 (83 Stays) vs ICD-Coded Sepsis (26 Stays)",
+                "xKey": "cohort_concordance_category",
+                "yKey": "stay_count",
+                "unit": "stays",
+            },
+            "join_graph": {
+                "nodes": [
+                    {
+                        "id": "icustays",
+                        "schema": "mimiciv_icu",
+                        "table": "icustays",
+                        "grain": "1 row / stay_id",
+                        "role": "Anchor",
+                    },
+                    {
+                        "id": "chartevents",
+                        "schema": "mimiciv_icu",
+                        "table": "chartevents",
+                        "grain": "FiO2/SpO2/MAP/GCS",
+                        "role": "Measure",
+                    },
+                    {
+                        "id": "inputevents",
+                        "schema": "mimiciv_icu",
+                        "table": "inputevents",
+                        "grain": "NEE Vaso + IV Abx",
+                        "role": "Measure",
+                    },
+                    {
+                        "id": "labevents",
+                        "schema": "mimiciv_hosp",
+                        "table": "labevents",
+                        "grain": "PaO2/Plt/Bili/Cr",
+                        "role": "Measure",
+                    },
+                    {
+                        "id": "microbiologyevents",
+                        "schema": "mimiciv_hosp",
+                        "table": "microbiologyevents",
+                        "grain": "[-24h,+72h] cultures",
+                        "role": "Measure",
+                    },
+                    {
+                        "id": "diagnoses_icd",
+                        "schema": "mimiciv_hosp",
+                        "table": "diagnoses_icd",
+                        "grain": "DISTINCT hadm_id",
+                        "role": "Cohort",
+                    },
+                    {
+                        "id": "d_icd_diagnoses",
+                        "schema": "mimiciv_hosp",
+                        "table": "d_icd_diagnoses",
+                        "grain": "1 row / (code, ver)",
+                        "role": "Dictionary",
+                    },
+                ],
+                "edges": [
+                    {
+                        "from": "chartevents",
+                        "to": "icustays",
+                        "on": "stay_id",
+                        "cardinality": "N:1",
+                        "crossSchema": False,
+                    },
+                    {
+                        "from": "inputevents",
+                        "to": "icustays",
+                        "on": "stay_id",
+                        "cardinality": "N:1",
+                        "crossSchema": False,
+                    },
+                    {
+                        "from": "labevents",
+                        "to": "icustays",
+                        "on": "subject_id + window",
+                        "cardinality": "N:1",
+                        "crossSchema": True,
+                    },
+                    {
+                        "from": "microbiologyevents",
+                        "to": "icustays",
+                        "on": "subject_id + window",
+                        "cardinality": "N:1",
+                        "crossSchema": True,
+                    },
+                    {
+                        "from": "diagnoses_icd",
+                        "to": "d_icd_diagnoses",
+                        "on": "icd_code, icd_version",
+                        "cardinality": "N:1",
+                        "crossSchema": False,
+                    },
+                    {
+                        "from": "diagnoses_icd",
+                        "to": "icustays",
+                        "on": "hadm_id",
+                        "cardinality": "N:1",
+                        "crossSchema": True,
+                    },
+                ],
+            },
+            "definitions_used": _defs(
+                [
+                    "ICU Stay",
+                    "ICU Charted Event",
+                    "ICU Fluid & Medication Input",
+                    "Laboratory Event",
+                    "Microbiology Culture Event",
+                    "ICD Diagnosis Event",
+                ],
+                [
+                    "sepsis3_physiological_vs_icd_cohort",
+                    "first_24h_sofa_score_breakdown",
+                    "sepsis3_suspected_infection_onset",
+                ],
+            ),
+            "control_bug_comparison": {
+                "bug_title": "ICD-Only Billing Cohort Missing 59 Physiological Sepsis-3 Stays",
+                "naive_sql": """WITH icd_sepsis AS (
+  SELECT DISTINCT d.hadm_id
+  FROM mimiciv_hosp.diagnoses_icd d
+  JOIN mimiciv_hosp.d_icd_diagnoses dd
+    ON d.icd_code = dd.icd_code AND d.icd_version = dd.icd_version
+  WHERE LOWER(dd.long_title) LIKE '%sepsis%'
+     OR LOWER(dd.long_title) LIKE '%septic shock%'
+)
+SELECT CASE
+         WHEN s.hadm_id IS NOT NULL THEN 'ICD-Coded Sepsis'
+         ELSE 'No Sepsis ICD Code'
+       END AS billing_cohort,
+       COUNT(*) AS stay_count
+FROM mimiciv_icu.icustays i
+LEFT JOIN icd_sepsis s ON i.hadm_id = s.hadm_id
+GROUP BY (s.hadm_id IS NOT NULL)
+ORDER BY stay_count ASC;""",
+                "wrong_summary": (
+                    "Finds only 26 ICD-coded sepsis ICU stays (18.6%) and labels 114 stays "
+                    "non-septic — missing 59 physiological Sepsis-3 stays (71.1% under-coded)"
+                ),
+                "certified_summary": (
+                    "Identifies 83 physiological Sepsis-3 stays (24 concordant with ICD "
+                    "[92.3% sensitivity] + 59 undercoded Sepsis-3 stays) vs 26 ICD-coded stays"
+                ),
+            },
+        },
         {
             "id": "sepsis-fluid-balance",
             "title": "ICD-Coded Sepsis First-24h Net Fluid Balance",

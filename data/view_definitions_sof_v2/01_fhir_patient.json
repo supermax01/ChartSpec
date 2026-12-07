@@ -1,0 +1,70 @@
+{
+  "resourceType": "ViewDefinition",
+  "url": "https://chartspec.org/fhir/ViewDefinition/fhir_patient",
+  "name": "fhir_patient",
+  "title": "MIMIC-IV FHIR R4 Patient View",
+  "status": "active",
+  "description": "FHIR R4 Patient demographics reconciled 1:1 with mimiciv_hosp.patients via mimic_subject_id.",
+  "fhirVersion": ["4.0.1"],
+  "resource": "Patient",
+  "select": [
+    {
+      "column": [
+        {
+          "name": "fhir_id",
+          "path": "getResourceKey()",
+          "type": "id",
+          "description": "FHIR Patient resource UUID"
+        },
+        {
+          "name": "mimic_subject_id",
+          "path": "identifier.where(system='http://mimic.mit.edu/fhir/mimic/identifier/patient').first().value",
+          "type": "integer",
+          "description": "MIMIC-IV subject_id linking FHIR Patient to mimiciv_hosp.patients"
+        },
+        {
+          "name": "gender",
+          "path": "gender",
+          "type": "code",
+          "description": "Administrative gender"
+        },
+        {
+          "name": "birth_date",
+          "path": "birthDate",
+          "type": "date",
+          "description": "De-identified anchor birth date"
+        },
+        {
+          "name": "race",
+          "path": "extension('http://hl7.org/fhir/us/core/StructureDefinition/us-core-race').extension('text').first().value.ofType(string)",
+          "type": "string",
+          "description": "US Core Race text"
+        },
+        {
+          "name": "ethnicity",
+          "path": "extension('http://hl7.org/fhir/us/core/StructureDefinition/us-core-ethnicity').extension('text').first().value.ofType(string)",
+          "type": "string",
+          "description": "US Core Ethnicity text"
+        },
+        {
+          "name": "birth_sex",
+          "path": "extension('http://hl7.org/fhir/us/core/StructureDefinition/us-core-birthsex').first().value.ofType(code)",
+          "type": "code",
+          "description": "US Core Birth Sex code"
+        },
+        {
+          "name": "marital_status",
+          "path": "maritalStatus.coding.first().code",
+          "type": "code",
+          "description": "Marital status code"
+        },
+        {
+          "name": "language",
+          "path": "communication.first().language.coding.first().code",
+          "type": "code",
+          "description": "Primary communication language code"
+        }
+      ]
+    }
+  ]
+}

@@ -121,11 +121,11 @@ export default function HomePage() {
       }
       if (status.server_reachable && status.auth_ready === false) {
         setErrorMsg(
-          "Auto Ontology (:3000) is reachable, but admin credentials were not loaded into the UI server. Start via `make ui-dev` (which sources root .env) or select one of the 6 verified presets above.",
+          `Auto Ontology (:3000) is reachable, but admin credentials were not loaded into the UI server. Start via \`make ui-dev\` (which sources root .env) or select one of the ${PRESETS.length} verified presets above.`,
         );
       } else {
         setErrorMsg(
-          "Live Auto Ontology server (:3000) is offline. Start Docker Compose with your API keys to run custom questions, or select one of the 6 live-verified MIMIC-IV/FHIR cohort presets above.",
+          `Live Auto Ontology server (:3000) is offline. Start Docker Compose with your API keys to run custom questions, or select one of the ${PRESETS.length} live-verified MIMIC-IV/FHIR cohort presets above.`,
         );
       }
       return;
@@ -352,7 +352,7 @@ export default function HomePage() {
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
           <CohortResultPane session={session} />
           <SqlJoinGraphPane session={session} />
-          <ProvenancePane session={session} />
+          <ProvenancePane session={session} governance={catalog.governance} />
         </div>
       </main>
     </div>

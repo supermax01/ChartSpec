@@ -6,8 +6,12 @@ on:
   pull_request:
     branches: [main]
     paths:
+      - "pyproject.toml"
+      - "uv.lock"
+      - ".github/workflows/ontology-guardrail.yml"
       - "data/ddl/**"
       - "data/view_definitions/**"
+      - "data/view_definitions_sof_v2/**"
       - "ontology/**"
       - "chartspec/**"
       - "eval/**"
@@ -30,14 +34,17 @@ jobs:
       - name: Sync Python 3.13 environment
         run: uv sync
 
+      - name: Verify chartspec CLI entrypoint
+        run: uv run chartspec --help
+
       - name: Lint with ruff
         run: uv run ruff check services/ chartspec/ scripts/ tests/
 
       - name: Run unit tests (offline suite)
         run: uv run pytest -v -k "not live_postgres"
 
-      - name: Check schema drift against certified ontology and 75 gold queries
-        run: uv run python scripts/check_ontology_drift.py --markdown-out drift_report.md
+      - name: Check schema drift and clinical AST contracts against certified ontology and 75 gold queries
+        run: uv run python scripts/check_ontology_drift.py --check-contracts --markdown-out drift_report.md
 
   web-build:
     runs-on: ubuntu-latest

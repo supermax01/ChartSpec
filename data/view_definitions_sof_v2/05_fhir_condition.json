@@ -1,0 +1,70 @@
+{
+  "resourceType": "ViewDefinition",
+  "url": "https://chartspec.org/fhir/ViewDefinition/fhir_condition",
+  "name": "fhir_condition",
+  "title": "MIMIC-IV FHIR R4 Condition View",
+  "status": "active",
+  "description": "FHIR R4 diagnoses from inpatient admissions (MimicCondition) and ED visits (MimicConditionED).",
+  "fhirVersion": ["4.0.1"],
+  "resource": "Condition",
+  "constant": [
+    {
+      "name": "source_profile",
+      "valueString": "MimicCondition"
+    }
+  ],
+  "select": [
+    {
+      "column": [
+        {
+          "name": "fhir_id",
+          "path": "getResourceKey()",
+          "type": "id",
+          "description": "FHIR Condition UUID"
+        },
+        {
+          "name": "patient_fhir_id",
+          "path": "subject.getReferenceKey(Patient)",
+          "type": "id",
+          "description": "FHIR Patient UUID"
+        },
+        {
+          "name": "encounter_fhir_id",
+          "path": "encounter.getReferenceKey(Encounter)",
+          "type": "id",
+          "description": "FHIR Encounter or ED Encounter UUID"
+        },
+        {
+          "name": "code",
+          "path": "code.coding.first().code",
+          "type": "code",
+          "description": "ICD-9 or ICD-10 diagnosis code"
+        },
+        {
+          "name": "code_system",
+          "path": "code.coding.first().system",
+          "type": "uri",
+          "description": "Terminology system URI"
+        },
+        {
+          "name": "display",
+          "path": "code.coding.first().display",
+          "type": "string",
+          "description": "Diagnosis text description"
+        },
+        {
+          "name": "category",
+          "path": "category.first().coding.first().code",
+          "type": "code",
+          "description": "Condition category (e.g. encounter-diagnosis)"
+        },
+        {
+          "name": "source_profile",
+          "path": "%source_profile",
+          "type": "string",
+          "description": "Source NDJSON file profile (MimicCondition or MimicConditionED)"
+        }
+      ]
+    }
+  ]
+}
