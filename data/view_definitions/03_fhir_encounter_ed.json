@@ -1,0 +1,29 @@
+{
+  "name": "fhir_encounter_ed",
+  "schema": "fhir_r4",
+  "resource": "Encounter",
+  "description": "FHIR R4 Emergency Department visit linked to parent hospital Encounter via part_of_encounter_fhir_id.",
+  "source_files": ["fhir/MimicEncounterED.ndjson.gz"],
+  "primary_key": ["fhir_id"],
+  "foreign_keys": [
+    {
+      "name": "fhir_encounter_ed_patient_fk",
+      "columns": ["patient_fhir_id"],
+      "references": "fhir_r4.fhir_patient(fhir_id)"
+    }
+  ],
+  "indexes": [
+    {"name": "fhir_encounter_ed_patient_idx", "columns": ["patient_fhir_id"]},
+    {"name": "fhir_encounter_ed_partof_idx", "columns": ["part_of_encounter_fhir_id"]}
+  ],
+  "columns": [
+    {"name": "fhir_id", "sql_type": "TEXT", "nullable": false, "path": "id", "description": "FHIR ED Encounter UUID"},
+    {"name": "patient_fhir_id", "sql_type": "TEXT", "nullable": false, "path": "subject.reference", "transform": "ref_id", "description": "FHIR Patient UUID"},
+    {"name": "part_of_encounter_fhir_id", "sql_type": "TEXT", "path": "partOf.reference", "transform": "ref_id", "description": "Parent hospital FHIR Encounter UUID (links ED visit to inpatient admission)"},
+    {"name": "mimic_ed_stay_id", "sql_type": "BIGINT", "path": "identifier[system=http://mimic.mit.edu/fhir/mimic/identifier/encounter-ed].value", "description": "MIMIC-IV-ED stay_id"},
+    {"name": "admit_source", "sql_type": "TEXT", "path": "hospitalization.admitSource.coding[0].code", "description": "ED arrival transport / admit source"},
+    {"name": "discharge_disposition", "sql_type": "TEXT", "path": "hospitalization.dischargeDisposition.coding[0].code", "description": "ED disposition (ADMITTED, HOME, etc.)"},
+    {"name": "period_start", "sql_type": "TIMESTAMPTZ", "path": "period.start", "description": "ED arrival timestamp"},
+    {"name": "period_end", "sql_type": "TIMESTAMPTZ", "path": "period.end", "description": "ED departure timestamp"}
+  ]
+}

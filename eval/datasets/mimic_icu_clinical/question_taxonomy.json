@@ -1,0 +1,452 @@
+[
+  {
+    "question_id": 1,
+    "category": "cryptic_lookup",
+    "difficulty": "simple",
+    "trap_summary": "d_labitems Blood vs Urine fluid filter for Glucose"
+  },
+  {
+    "question_id": 2,
+    "category": "cryptic_lookup",
+    "difficulty": "simple",
+    "trap_summary": "d_labitems itemid lookup for Lactate"
+  },
+  {
+    "question_id": 3,
+    "category": "cryptic_lookup",
+    "difficulty": "simple",
+    "trap_summary": "d_items linksto procedureevents lookup for Invasive Ventilation"
+  },
+  {
+    "question_id": 4,
+    "category": "cryptic_lookup",
+    "difficulty": "simple",
+    "trap_summary": "d_items lookup for Admission Weight (Kg)"
+  },
+  {
+    "question_id": 5,
+    "category": "cryptic_lookup",
+    "difficulty": "moderate",
+    "trap_summary": "d_labitems lookup for Creatinine abnormal flags"
+  },
+  {
+    "question_id": 6,
+    "category": "cryptic_lookup",
+    "difficulty": "moderate",
+    "trap_summary": "d_items lookup separating Arterial vs Non-Invasive BP systolic"
+  },
+  {
+    "question_id": 7,
+    "category": "cryptic_lookup",
+    "difficulty": "moderate",
+    "trap_summary": "d_icd_diagnoses composite (icd_code, icd_version) join for Acute Kidney Failure"
+  },
+  {
+    "question_id": 8,
+    "category": "cryptic_lookup",
+    "difficulty": "moderate",
+    "trap_summary": "microbiologyevents positive organism culture filtering"
+  },
+  {
+    "question_id": 9,
+    "category": "cryptic_lookup",
+    "difficulty": "moderate",
+    "trap_summary": "d_items GCS Eye/Verbal/Motor lookup"
+  },
+  {
+    "question_id": 10,
+    "category": "cryptic_lookup",
+    "difficulty": "moderate",
+    "trap_summary": "d_labitems Hemoglobin combining 51222 and 50811"
+  },
+  {
+    "question_id": 11,
+    "category": "cryptic_lookup",
+    "difficulty": "hard",
+    "trap_summary": "d_items GCS total minimum per ICU stay"
+  },
+  {
+    "question_id": 12,
+    "category": "cryptic_lookup",
+    "difficulty": "hard",
+    "trap_summary": "microbiologyevents antibiotic resistance rate"
+  },
+  {
+    "question_id": 13,
+    "category": "cryptic_lookup",
+    "difficulty": "hard",
+    "trap_summary": "d_labitems Platelets & Bilirubin thrombocytopenia + hyperbilirubinemia overlap"
+  },
+  {
+    "question_id": 14,
+    "category": "cryptic_lookup",
+    "difficulty": "hard",
+    "trap_summary": "d_items Invasive vs Non-invasive ventilation overlap"
+  },
+  {
+    "question_id": 15,
+    "category": "cryptic_lookup",
+    "difficulty": "hard",
+    "trap_summary": "d_labitems Lactate > 4.0 mmol/L ICU mortality rate"
+  },
+  {
+    "question_id": 16,
+    "category": "unit_normalization",
+    "difficulty": "simple",
+    "trap_summary": "inputevents amountuom = 'ml' filter vs mixing mg/mcg/units"
+  },
+  {
+    "question_id": 17,
+    "category": "unit_normalization",
+    "difficulty": "simple",
+    "trap_summary": "Vasopressin rateuom = units/hour separation"
+  },
+  {
+    "question_id": 18,
+    "category": "unit_normalization",
+    "difficulty": "simple",
+    "trap_summary": "Distinct amountuom audit in inputevents"
+  },
+  {
+    "question_id": 19,
+    "category": "unit_normalization",
+    "difficulty": "simple",
+    "trap_summary": "outputevents uniform mL unit verification"
+  },
+  {
+    "question_id": 20,
+    "category": "unit_normalization",
+    "difficulty": "moderate",
+    "trap_summary": "mEq vs mEq. trailing period normalization in inputevents"
+  },
+  {
+    "question_id": 21,
+    "category": "unit_normalization",
+    "difficulty": "moderate",
+    "trap_summary": "Norepinephrine Equivalent (NEE) per vasopressor including Vasopressin conversion"
+  },
+  {
+    "question_id": 22,
+    "category": "unit_normalization",
+    "difficulty": "moderate",
+    "trap_summary": "First-24h fluid intake excluding drug mg/units rows"
+  },
+  {
+    "question_id": 23,
+    "category": "unit_normalization",
+    "difficulty": "moderate",
+    "trap_summary": "Norepinephrine weight-normalized total dose vs rate"
+  },
+  {
+    "question_id": 24,
+    "category": "unit_normalization",
+    "difficulty": "moderate",
+    "trap_summary": "Temperature Fahrenheit to Celsius conversion from chartevents"
+  },
+  {
+    "question_id": 25,
+    "category": "unit_normalization",
+    "difficulty": "moderate",
+    "trap_summary": "Separating Crystalloid vs Colloid mL intake"
+  },
+  {
+    "question_id": 26,
+    "category": "unit_normalization",
+    "difficulty": "hard",
+    "trap_summary": "Peak combined NEE vasopressor dose per stay across multiple pressors"
+  },
+  {
+    "question_id": 27,
+    "category": "unit_normalization",
+    "difficulty": "hard",
+    "trap_summary": "First-24h urine output normalized by Admission Weight (mL/kg/hr)"
+  },
+  {
+    "question_id": 28,
+    "category": "unit_normalization",
+    "difficulty": "hard",
+    "trap_summary": "Oliguria (< 0.5 mL/kg/hr) vs non-oliguria hospital mortality"
+  },
+  {
+    "question_id": 29,
+    "category": "unit_normalization",
+    "difficulty": "hard",
+    "trap_summary": "Separating mg vs mcg drug doses in inputevents"
+  },
+  {
+    "question_id": 30,
+    "category": "unit_normalization",
+    "difficulty": "hard",
+    "trap_summary": "Weight-adjusted Norepinephrine + Vasopressin dual-pressor stays"
+  },
+  {
+    "question_id": 31,
+    "category": "grain_fanout",
+    "difficulty": "simple",
+    "trap_summary": "Distinct patients with ICU stays vs icustays row count"
+  },
+  {
+    "question_id": 32,
+    "category": "grain_fanout",
+    "difficulty": "simple",
+    "trap_summary": "Admissions with multiple ICU stays"
+  },
+  {
+    "question_id": 33,
+    "category": "grain_fanout",
+    "difficulty": "simple",
+    "trap_summary": "Patient-level average age without admission/stay fan-out"
+  },
+  {
+    "question_id": 34,
+    "category": "grain_fanout",
+    "difficulty": "simple",
+    "trap_summary": "Unique hospital mortality count without ICU stay multiplication"
+  },
+  {
+    "question_id": 35,
+    "category": "grain_fanout",
+    "difficulty": "moderate",
+    "trap_summary": "Pre-aggregated intake & output totals per stay without M:N explosion"
+  },
+  {
+    "question_id": 36,
+    "category": "grain_fanout",
+    "difficulty": "moderate",
+    "trap_summary": "Average ICU LOS per admission vs per stay"
+  },
+  {
+    "question_id": 37,
+    "category": "grain_fanout",
+    "difficulty": "moderate",
+    "trap_summary": "Avoiding diagnoses_icd fan-out when computing ICU LOS"
+  },
+  {
+    "question_id": 38,
+    "category": "grain_fanout",
+    "difficulty": "moderate",
+    "trap_summary": "Patient-level admission count distribution without event join fan-out"
+  },
+  {
+    "question_id": 39,
+    "category": "grain_fanout",
+    "difficulty": "moderate",
+    "trap_summary": "Avoiding labevents fan-out on stay mortality"
+  },
+  {
+    "question_id": 40,
+    "category": "grain_fanout",
+    "difficulty": "moderate",
+    "trap_summary": "Avoiding prescriptions fan-out when counting ICU stays per antibiotic"
+  },
+  {
+    "question_id": 41,
+    "category": "grain_fanout",
+    "difficulty": "hard",
+    "trap_summary": "Patient-level 28-day mortality anchored to first ICU stay vs stay-level count"
+  },
+  {
+    "question_id": 42,
+    "category": "grain_fanout",
+    "difficulty": "hard",
+    "trap_summary": "Pre-aggregated intake, output, and peak lactate at stay_id grain"
+  },
+  {
+    "question_id": 43,
+    "category": "grain_fanout",
+    "difficulty": "hard",
+    "trap_summary": "Patient-level total ICU days across multiple stays vs first ICU stay"
+  },
+  {
+    "question_id": 44,
+    "category": "grain_fanout",
+    "difficulty": "hard",
+    "trap_summary": "Avoiding chartevents x inputevents fan-out for HR + Norepinephrine stays"
+  },
+  {
+    "question_id": 45,
+    "category": "grain_fanout",
+    "difficulty": "hard",
+    "trap_summary": "Avoiding multi-stay admission duplication when counting distinct ICU patients by careunit"
+  },
+  {
+    "question_id": 46,
+    "category": "clinical_logic",
+    "difficulty": "simple",
+    "trap_summary": "First-24h net fluid balance median across all ICU stays"
+  },
+  {
+    "question_id": 47,
+    "category": "clinical_logic",
+    "difficulty": "simple",
+    "trap_summary": "Invasive mechanical ventilation duration summary"
+  },
+  {
+    "question_id": 48,
+    "category": "clinical_logic",
+    "difficulty": "simple",
+    "trap_summary": "30-day ICU readmission count"
+  },
+  {
+    "question_id": 49,
+    "category": "clinical_logic",
+    "difficulty": "simple",
+    "trap_summary": "Patient-level index ICU 28-day mortality percentage"
+  },
+  {
+    "question_id": 50,
+    "category": "clinical_logic",
+    "difficulty": "moderate",
+    "trap_summary": "KDIGO creatinine AKI Stage >= 1 count using 7d baseline and 48h rise"
+  },
+  {
+    "question_id": 51,
+    "category": "clinical_logic",
+    "difficulty": "moderate",
+    "trap_summary": "First-24h peak blood lactate distribution across ICU stays"
+  },
+  {
+    "question_id": 52,
+    "category": "clinical_logic",
+    "difficulty": "moderate",
+    "trap_summary": "Sepsis ICU cohort: ICD sepsis + IV antibiotics + microbiology culture"
+  },
+  {
+    "question_id": 53,
+    "category": "clinical_logic",
+    "difficulty": "moderate",
+    "trap_summary": "First-24h net fluid balance comparing hospital survivors vs non-survivors"
+  },
+  {
+    "question_id": 54,
+    "category": "clinical_logic",
+    "difficulty": "moderate",
+    "trap_summary": "Top 5 ICU stays by longest Invasive Ventilation duration"
+  },
+  {
+    "question_id": 55,
+    "category": "clinical_logic",
+    "difficulty": "moderate",
+    "trap_summary": "KDIGO creatinine AKI vs non-AKI ICU length of stay"
+  },
+  {
+    "question_id": 56,
+    "category": "clinical_logic",
+    "difficulty": "hard",
+    "trap_summary": "Sepsis ICU stays with first-24h net fluid balance and 28-day mortality"
+  },
+  {
+    "question_id": 57,
+    "category": "clinical_logic",
+    "difficulty": "hard",
+    "trap_summary": "KDIGO AKI + Vasopressor double-burden ICU stays"
+  },
+  {
+    "question_id": 58,
+    "category": "clinical_logic",
+    "difficulty": "hard",
+    "trap_summary": "First-24h hypotension (MAP < 65) + elevated lactate (> 2.0) shock cohort"
+  },
+  {
+    "question_id": 59,
+    "category": "clinical_logic",
+    "difficulty": "hard",
+    "trap_summary": "Positive blood culture + Invasive Ventilation + ICU mortality"
+  },
+  {
+    "question_id": 60,
+    "category": "clinical_logic",
+    "difficulty": "hard",
+    "trap_summary": "30-day ICU readmission patients vs non-readmitted ICU length of stay"
+  },
+  {
+    "question_id": 61,
+    "category": "cross_schema_fhir",
+    "difficulty": "simple",
+    "trap_summary": "1:1 reconciliation check between fhir_patient and mimiciv_hosp.patients"
+  },
+  {
+    "question_id": 62,
+    "category": "cross_schema_fhir",
+    "difficulty": "simple",
+    "trap_summary": "FHIR ED encounter count by admit_source"
+  },
+  {
+    "question_id": 63,
+    "category": "cross_schema_fhir",
+    "difficulty": "simple",
+    "trap_summary": "FHIR Condition profile split (MimicCondition vs MimicConditionED)"
+  },
+  {
+    "question_id": 64,
+    "category": "cross_schema_fhir",
+    "difficulty": "simple",
+    "trap_summary": "FHIR ED vitals LOINC observation counts"
+  },
+  {
+    "question_id": 65,
+    "category": "cross_schema_fhir",
+    "difficulty": "moderate",
+    "trap_summary": "ED arrival mode (AMBULANCE vs WALK IN) linked to ICU admissions"
+  },
+  {
+    "question_id": 66,
+    "category": "cross_schema_fhir",
+    "difficulty": "moderate",
+    "trap_summary": "Cross-schema ED Triage Shock Index across ICU stays"
+  },
+  {
+    "question_id": 67,
+    "category": "cross_schema_fhir",
+    "difficulty": "moderate",
+    "trap_summary": "US Core Race (fhir_patient) vs ICU stay length & mortality"
+  },
+  {
+    "question_id": 68,
+    "category": "cross_schema_fhir",
+    "difficulty": "moderate",
+    "trap_summary": "ED hypoxia (SpO2 < 92%) in FHIR vitals vs Invasive Ventilation in ICU"
+  },
+  {
+    "question_id": 69,
+    "category": "cross_schema_fhir",
+    "difficulty": "moderate",
+    "trap_summary": "FHIR ICU MedicationAdministration vs mimiciv_icu.inputevents consistency"
+  },
+  {
+    "question_id": 70,
+    "category": "cross_schema_fhir",
+    "difficulty": "moderate",
+    "trap_summary": "ED length of stay (hours) from fhir_encounter_ed for ICU-admitted vs non-ICU patients"
+  },
+  {
+    "question_id": 71,
+    "category": "cross_schema_fhir",
+    "difficulty": "hard",
+    "trap_summary": "Elevated ED Shock Index (>= 1.0) vs < 1.0 ICU mortality and fluid balance"
+  },
+  {
+    "question_id": 72,
+    "category": "cross_schema_fhir",
+    "difficulty": "hard",
+    "trap_summary": "ED fever (> 100.4 F) in FHIR vitals vs positive blood cultures in hosp"
+  },
+  {
+    "question_id": 73,
+    "category": "cross_schema_fhir",
+    "difficulty": "hard",
+    "trap_summary": "ED hypotension (SBP < 90) vs ICU vasopressor requirement"
+  },
+  {
+    "question_id": 74,
+    "category": "cross_schema_fhir",
+    "difficulty": "hard",
+    "trap_summary": "FHIR ED diagnosis (MimicConditionED) vs ICU sepsis reconciliation"
+  },
+  {
+    "question_id": 75,
+    "category": "cross_schema_fhir",
+    "difficulty": "hard",
+    "trap_summary": "Cross-schema Norepinephrine count parity: fhir_med_admin_icu vs inputevents"
+  }
+]

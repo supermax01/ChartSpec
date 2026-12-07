@@ -1,0 +1,15 @@
+schema-only: 75 tasks   auto-ontology: 75 tasks   common: 75
+  schema-only: broken-run failures 0.0% (none)
+  auto-ontology: broken-run failures 0.0% (none)
+
+                       schema-only       auto-ontology     delta
+ALL                  61/75 (81.3%)       61/75 (81.3%)    +0.0%
+hard                 16/25 (64.0%)       15/25 (60.0%)    -4.0%
+moderate             27/30 (90.0%)       27/30 (90.0%)    +0.0%
+simple               18/20 (90.0%)       19/20 (95.0%)    +5.0%
+
+fixed by ontology: 2   broken by ontology: 2
+  FIXED mimic_icu_clinical-19simple      What is the total urine and fluid output volume (mL) rec
+  FIXED mimic_icu_clinical-8moderate    List the top 5 most frequently isolated organisms (org_n
+  BROKE mimic_icu_clinical-26hard        For ICU stays receiving vasopressors (Norepinephrine, Ep
+  BROKE mimic_icu_clinical-50moderate    Using KDIGO creatinine criteria (7-day rolling minimum b

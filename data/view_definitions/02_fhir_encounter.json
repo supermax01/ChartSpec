@@ -1,0 +1,36 @@
+{
+  "name": "fhir_encounter",
+  "schema": "fhir_r4",
+  "resource": "Encounter",
+  "description": "FHIR R4 Hospital Encounter mapped to mimiciv_hosp.admissions via mimic_hadm_id.",
+  "source_files": ["fhir/MimicEncounter.ndjson.gz"],
+  "primary_key": ["fhir_id"],
+  "foreign_keys": [
+    {
+      "name": "fhir_encounter_patient_fk",
+      "columns": ["patient_fhir_id"],
+      "references": "fhir_r4.fhir_patient(fhir_id)"
+    },
+    {
+      "name": "fhir_encounter_hadm_fk",
+      "columns": ["mimic_hadm_id"],
+      "references": "mimiciv_hosp.admissions(hadm_id)"
+    }
+  ],
+  "indexes": [
+    {"name": "fhir_encounter_patient_idx", "columns": ["patient_fhir_id"]},
+    {"name": "fhir_encounter_hadm_idx", "columns": ["mimic_hadm_id"]}
+  ],
+  "columns": [
+    {"name": "fhir_id", "sql_type": "TEXT", "nullable": false, "path": "id", "description": "FHIR Encounter resource UUID"},
+    {"name": "patient_fhir_id", "sql_type": "TEXT", "nullable": false, "path": "subject.reference", "transform": "ref_id", "description": "FHIR Patient UUID"},
+    {"name": "mimic_hadm_id", "sql_type": "INTEGER", "path": "identifier[system=http://mimic.mit.edu/fhir/mimic/identifier/encounter-hosp].value", "description": "MIMIC-IV hospital admission ID (hadm_id)"},
+    {"name": "class_code", "sql_type": "TEXT", "path": "class.code", "description": "Encounter class code (AMB, EMER, IMP, ACUTE)"},
+    {"name": "status", "sql_type": "TEXT", "path": "status", "description": "Encounter status"},
+    {"name": "service_type", "sql_type": "TEXT", "path": "serviceType.coding[0].code", "description": "Hospital clinical service code"},
+    {"name": "admit_source", "sql_type": "TEXT", "path": "hospitalization.admitSource.coding[0].code", "description": "Admission source"},
+    {"name": "discharge_disposition", "sql_type": "TEXT", "path": "hospitalization.dischargeDisposition.coding[0].code", "description": "Discharge disposition"},
+    {"name": "period_start", "sql_type": "TIMESTAMPTZ", "path": "period.start", "description": "Hospital encounter start timestamp"},
+    {"name": "period_end", "sql_type": "TIMESTAMPTZ", "path": "period.end", "description": "Hospital encounter end timestamp"}
+  ]
+}

@@ -1,0 +1,417 @@
+{
+  "core_volume": {
+    "patients": 100,
+    "admissions": 275,
+    "icustays": 140,
+    "multi_admission_patients": 48,
+    "multi_icustay_patients": 26,
+    "multi_icustay_admissions": 9,
+    "fhir_ed_encounters": 222,
+    "ed_linked_to_icu_adms": 72
+  },
+  "mortality": {
+    "hospital_expire_admissions": 15,
+    "patients_with_dod": 31,
+    "stay_level_28d_mortality_events": 24,
+    "patient_first_stay_28d_mortality": 14
+  },
+  "vasopressors": [
+    {
+      "itemid": 221289,
+      "label": "Epinephrine",
+      "rateuom": "mcg/kg/min",
+      "amountuom": "mg",
+      "event_rows": 36,
+      "distinct_stays": 4
+    },
+    {
+      "itemid": 221662,
+      "label": "Dopamine",
+      "rateuom": "mcg/kg/min",
+      "amountuom": "mg",
+      "event_rows": 28,
+      "distinct_stays": 5
+    },
+    {
+      "itemid": 221749,
+      "label": "Phenylephrine",
+      "rateuom": "mcg/kg/min",
+      "amountuom": "mg",
+      "event_rows": 625,
+      "distinct_stays": 33
+    },
+    {
+      "itemid": 221906,
+      "label": "Norepinephrine",
+      "rateuom": "mcg/kg/min",
+      "amountuom": "mg",
+      "event_rows": 947,
+      "distinct_stays": 33
+    },
+    {
+      "itemid": 222315,
+      "label": "Vasopressin",
+      "rateuom": "units/hour",
+      "amountuom": "units",
+      "event_rows": 55,
+      "distinct_stays": 9
+    }
+  ],
+  "fluid_balance": {
+    "input_units": [
+      {
+        "amountuom": "ml",
+        "rows": 10676,
+        "stays": 138
+      },
+      {
+        "amountuom": "mg",
+        "rows": 4907,
+        "stays": 119
+      },
+      {
+        "amountuom": "dose",
+        "rows": 1868,
+        "stays": 116
+      },
+      {
+        "amountuom": "units",
+        "rows": 1120,
+        "stays": 87
+      },
+      {
+        "amountuom": "mcg",
+        "rows": 822,
+        "stays": 45
+      },
+      {
+        "amountuom": "grams",
+        "rows": 433,
+        "stays": 94
+      },
+      {
+        "amountuom": "mEq",
+        "rows": 412,
+        "stays": 69
+      },
+      {
+        "amountuom": "mEq.",
+        "rows": 105,
+        "stays": 3
+      },
+      {
+        "amountuom": "mmol",
+        "rows": 61,
+        "stays": 19
+      }
+    ],
+    "output_units": [
+      {
+        "valueuom": "ml",
+        "rows": 9362,
+        "stays": 137
+      }
+    ],
+    "first_24h_summary": {
+      "total_stays": 140,
+      "stays_with_intake": 138,
+      "stays_with_output": 137,
+      "min_net_ml": "-12107.39",
+      "median_net_ml": "1512.11",
+      "max_net_ml": "14414.15"
+    }
+  },
+  "labs_and_aki": {
+    "key_labs": [
+      {
+        "itemid": 50813,
+        "label": "Lactate",
+        "fluid": "Blood",
+        "rows": 758,
+        "distinct_hadm": 120
+      },
+      {
+        "itemid": 50885,
+        "label": "Bilirubin, Total",
+        "fluid": "Blood",
+        "rows": 1164,
+        "distinct_hadm": 148
+      },
+      {
+        "itemid": 50912,
+        "label": "Creatinine",
+        "fluid": "Blood",
+        "rows": 3003,
+        "distinct_hadm": 250
+      },
+      {
+        "itemid": 51265,
+        "label": "Platelet Count",
+        "fluid": "Blood",
+        "rows": 2827,
+        "distinct_hadm": 248
+      },
+      {
+        "itemid": 51301,
+        "label": "White Blood Cells",
+        "fluid": "Blood",
+        "rows": 2760,
+        "distinct_hadm": 245
+      }
+    ],
+    "kdigo_creatinine_stays": {
+      "stays_with_ge2_cr": 134,
+      "stays_meeting_kdigo_cr_aki": 48
+    }
+  },
+  "sepsis_and_vitals": {
+    "icd_sepsis_admissions": {
+      "hadm_count": 24,
+      "stay_count": 26
+    },
+    "micro_and_abx": {
+      "micro_hadms": 171,
+      "abx_iv_stays": 91,
+      "prescription_hadms": 250
+    },
+    "icu_chart_items": [
+      {
+        "itemid": 220045,
+        "label": "Heart Rate",
+        "rows": 13913,
+        "stays": 140
+      },
+      {
+        "itemid": 220277,
+        "label": "O2 saturation pulseoxymetry",
+        "rows": 13540,
+        "stays": 140
+      },
+      {
+        "itemid": 220179,
+        "label": "Non Invasive Blood Pressure systolic",
+        "rows": 8347,
+        "stays": 139
+      },
+      {
+        "itemid": 220181,
+        "label": "Non Invasive Blood Pressure mean",
+        "rows": 8342,
+        "stays": 138
+      },
+      {
+        "itemid": 220052,
+        "label": "Arterial Blood Pressure mean",
+        "rows": 5560,
+        "stays": 65
+      },
+      {
+        "itemid": 220050,
+        "label": "Arterial Blood Pressure systolic",
+        "rows": 5525,
+        "stays": 65
+      },
+      {
+        "itemid": 224639,
+        "label": "Daily Weight",
+        "rows": 441,
+        "stays": 97
+      },
+      {
+        "itemid": 226512,
+        "label": "Admission Weight (Kg)",
+        "rows": 129,
+        "stays": 129
+      }
+    ]
+  },
+  "ventilation_vs_tpn": {
+    "vent_procedures": [
+      {
+        "itemid": 225792,
+        "label": "Invasive Ventilation",
+        "rows": 65,
+        "stays": 60
+      },
+      {
+        "itemid": 224385,
+        "label": "Intubation",
+        "rows": 17,
+        "stays": 15
+      },
+      {
+        "itemid": 225794,
+        "label": "Non-invasive Ventilation",
+        "rows": 8,
+        "stays": 8
+      },
+      {
+        "itemid": 225462,
+        "label": "Interventional Radiology",
+        "rows": 5,
+        "stays": 5
+      },
+      {
+        "itemid": 226475,
+        "label": "Intraventricular Drain Inserted",
+        "rows": 1,
+        "stays": 1
+      }
+    ],
+    "tpn_inputs": [
+      {
+        "itemid": 228315,
+        "label": "Acetaminophen-IV",
+        "rows": 166,
+        "stays": 48
+      },
+      {
+        "itemid": 225917,
+        "label": "TPN without Lipids",
+        "rows": 14,
+        "stays": 4
+      },
+      {
+        "itemid": 225916,
+        "label": "TPN w/ Lipids",
+        "rows": 12,
+        "stays": 4
+      },
+      {
+        "itemid": 225948,
+        "label": "Amino Acids",
+        "rows": 3,
+        "stays": 2
+      },
+      {
+        "itemid": 229058,
+        "label": "Aminocaproic acid (Amicar)",
+        "rows": 8,
+        "stays": 1
+      },
+      {
+        "itemid": 225969,
+        "label": "Lipids (additive)",
+        "rows": 1,
+        "stays": 1
+      },
+      {
+        "itemid": 225920,
+        "label": "Peripheral Parenteral Nutrition",
+        "rows": 1,
+        "stays": 1
+      }
+    ]
+  },
+  "fhir_ed_icu_continuity": {
+    "ed_vitals_loinc": [
+      {
+        "loinc_code": "8867-4",
+        "display": "Heart rate",
+        "unit": "beats/minute",
+        "rows": 1206,
+        "ed_visits": 212
+      },
+      {
+        "loinc_code": "8462-4",
+        "display": "Diastolic blood pressure",
+        "unit": "mm[Hg]",
+        "rows": 1197,
+        "ed_visits": 212
+      },
+      {
+        "loinc_code": "8480-6",
+        "display": "Systolic blood pressure",
+        "unit": "mm[Hg]",
+        "rows": 1197,
+        "ed_visits": 212
+      },
+      {
+        "loinc_code": "9279-1",
+        "display": "Respiratory rate",
+        "unit": "breaths/minute",
+        "rows": 1189,
+        "ed_visits": 212
+      },
+      {
+        "loinc_code": "2708-6",
+        "display": "Oxygen saturation in Arterial blood",
+        "unit": "%",
+        "rows": 1169,
+        "ed_visits": 212
+      },
+      {
+        "loinc_code": "8310-5",
+        "display": "Body temperature",
+        "unit": "F",
+        "rows": 775,
+        "ed_visits": 208
+      },
+      {
+        "loinc_code": "8310-5",
+        "display": "Body temperature",
+        "unit": null,
+        "rows": 485,
+        "ed_visits": 152
+      },
+      {
+        "loinc_code": "2708-6",
+        "display": "Oxygen saturation in Arterial blood",
+        "unit": null,
+        "rows": 91,
+        "ed_visits": 59
+      },
+      {
+        "loinc_code": "9279-1",
+        "display": "Respiratory rate",
+        "unit": null,
+        "rows": 71,
+        "ed_visits": 51
+      },
+      {
+        "loinc_code": "8480-6",
+        "display": "Systolic blood pressure",
+        "unit": null,
+        "rows": 63,
+        "ed_visits": 54
+      },
+      {
+        "loinc_code": "8462-4",
+        "display": "Diastolic blood pressure",
+        "unit": null,
+        "rows": 63,
+        "ed_visits": 54
+      },
+      {
+        "loinc_code": "8867-4",
+        "display": "Heart rate",
+        "unit": null,
+        "rows": 54,
+        "ed_visits": 44
+      }
+    ],
+    "ed_to_icu_shock_index_eligible": {
+      "icu_stays_with_ed_shock_index": 69,
+      "patients_with_ed_shock_index": 46,
+      "avg_ed_shock_index": "0.78"
+    },
+    "fhir_condition_counts": [
+      {
+        "source_profile": "MimicCondition",
+        "rows": 4506,
+        "patients": 100
+      },
+      {
+        "source_profile": "MimicConditionED",
+        "rows": 545,
+        "patients": 63
+      }
+    ],
+    "fhir_med_admin_icu_summary": {
+      "rows": 20404,
+      "patients": 99,
+      "icu_encounters": 138,
+      "rows_with_rate": 11038
+    }
+  }
+}

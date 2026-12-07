@@ -1,0 +1,40 @@
+{
+  "name": "fhir_med_admin_icu",
+  "schema": "fhir_r4",
+  "resource": "MedicationAdministration",
+  "description": "FHIR R4 ICU medication administrations mapped from MimicMedicationAdministrationICU.",
+  "source_files": ["fhir/MimicMedicationAdministrationICU.ndjson.gz"],
+  "primary_key": ["fhir_id"],
+  "foreign_keys": [
+    {
+      "name": "fhir_med_icu_patient_fk",
+      "columns": ["patient_fhir_id"],
+      "references": "fhir_r4.fhir_patient(fhir_id)"
+    },
+    {
+      "name": "fhir_med_icu_enc_fk",
+      "columns": ["encounter_fhir_id"],
+      "references": "fhir_r4.fhir_encounter_icu(fhir_id)"
+    }
+  ],
+  "indexes": [
+    {"name": "fhir_med_icu_patient_idx", "columns": ["patient_fhir_id"]},
+    {"name": "fhir_med_icu_enc_idx", "columns": ["encounter_fhir_id"]},
+    {"name": "fhir_med_icu_itemid_idx", "columns": ["mimic_itemid"]}
+  ],
+  "columns": [
+    {"name": "fhir_id", "sql_type": "TEXT", "nullable": false, "path": "id", "description": "FHIR MedicationAdministration UUID"},
+    {"name": "patient_fhir_id", "sql_type": "TEXT", "nullable": false, "path": "subject.reference", "transform": "ref_id", "description": "FHIR Patient UUID"},
+    {"name": "encounter_fhir_id", "sql_type": "TEXT", "path": "context.reference", "transform": "ref_id", "description": "FHIR ICU Encounter UUID"},
+    {"name": "mimic_itemid", "sql_type": "INTEGER", "path": "medicationCodeableConcept.coding[0].code", "description": "MIMIC-IV d_items itemid"},
+    {"name": "medication_display", "sql_type": "TEXT", "path": "medicationCodeableConcept.coding[0].display", "description": "Medication / fluid display label"},
+    {"name": "category", "sql_type": "TEXT", "path": "category.coding[0].code", "description": "ICU medication administration category"},
+    {"name": "dose_value", "sql_type": "DOUBLE PRECISION", "path": "dosage.dose.value", "description": "Delivered dose amount"},
+    {"name": "dose_unit", "sql_type": "TEXT", "path": "dosage.dose.unit", "description": "Delivered dose unit"},
+    {"name": "rate_value", "sql_type": "DOUBLE PRECISION", "path": "dosage.rateQuantity.value", "description": "Infusion rate value"},
+    {"name": "rate_unit", "sql_type": "TEXT", "path": "dosage.rateQuantity.unit", "description": "Infusion rate unit"},
+    {"name": "method", "sql_type": "TEXT", "path": "dosage.method.coding[0].code", "description": "Administration method (e.g. Bolus, Continuous IV)"},
+    {"name": "effective_start", "sql_type": "TIMESTAMPTZ", "path": "effectivePeriod.start", "fallback_path": ["effectiveDateTime"], "description": "Administration start or event timestamp"},
+    {"name": "effective_end", "sql_type": "TIMESTAMPTZ", "path": "effectivePeriod.end", "description": "Administration end timestamp for continuous infusions"}
+  ]
+}

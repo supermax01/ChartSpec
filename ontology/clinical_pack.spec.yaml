@@ -1,0 +1,759 @@
+version: "1.0.0"
+pack_name: ChartSpec Clinical ICU Ontology Pack
+database_name: chartspec_clinical
+source_datasets:
+  - name: MIMIC-IV Clinical Database Demo
+    version: "2.2"
+    license: ODbL-1.0
+    schemas: [mimiciv_hosp, mimiciv_icu]
+  - name: MIMIC-IV Clinical Database Demo on FHIR
+    version: "2.1.0"
+    license: ODbL-1.0
+    schemas: [fhir_r4]
+
+terms:
+  # --- mimiciv_hosp (9) ---
+  - name: Patient
+    target_table: mimiciv_hosp.patients
+    grain: "1 row per subject_id"
+    description: >
+      De-identified patient master table. Join key is subject_id. Warning: joining directly to
+      admissions or icustays fans out 1-to-many (48 patients have multiple admissions; 26 have
+      multiple ICU stays). Patient-level mortality must anchor on first ICU stay or distinct
+      subject_id.
+    synonyms: [patient, subject, demographics, mortality anchor]
+    certified: true
+    columns:
+      - name: subject_id
+        description: Unique patient identifier across hosp, icu, and fhir_r4.fhir_patient.mimic_subject_id.
+        value_examples: ["10004235", "10018081"]
+      - name: gender
+        description: Biological sex recorded in MIMIC-IV hosp ('M' or 'F').
+        value_examples: ["F", "M"]
+      - name: anchor_age
+        description: De-identified age in years at anchor_year.
+        value_examples: ["24", "68"]
+      - name: dod
+        description: Date of death (DATE) up to 1 year post-discharge; NULL if alive in follow-up window.
+        value_examples: ["2180-08-12"]
+
+  - name: Hospital Admission
+    target_table: mimiciv_hosp.admissions
+    grain: "1 row per hadm_id"
+    description: >
+      Inpatient hospital admissions (275 admissions across 100 patients). Join key is hadm_id.
+      Contains hospital_expire_flag (1 = died during this admission), admittime, dischtime,
+      deathtime, admission_type, and discharge_location.
+    synonyms: [admission, hospitalization, inpatient encounter, hadm]
+    certified: true
+    columns:
+      - name: hadm_id
+        description: Unique hospital admission ID. Reconciles 1:1 with fhir_r4.fhir_encounter.mimic_hadm_id.
+        value_examples: ["22595853", "22841357"]
+      - name: hospital_expire_flag
+        description: Binary inpatient mortality indicator (1 = in-hospital death, 0 = survived).
+        value_examples: ["0", "1"]
+      - name: admittime
+        description: Hospital admission timestamp.
+      - name: dischtime
+        description: Hospital discharge timestamp.
+
+  - name: ICD Diagnosis Event
+    target_table: mimiciv_hosp.diagnoses_icd
+    grain: "many rows per hadm_id (1 row per hadm_id + seq_num)"
+    description: >
+      Coded ICD-9 and ICD-10 billing diagnoses per hospital admission. Always join to
+      d_icd_diagnoses on BOTH (icd_code, icd_version). Do not join directly to icustays
+      without aggregating by hadm_id or filtering DISTINCT hadm_id, or ICU metrics will fan out.
+    synonyms: [diagnosis, icd code, comorbidity, sepsis diagnosis]
+    certified: true
+    columns:
+      - name: icd_code
+        description: ICD-9 or ICD-10 diagnosis code (CHAR(7), may have trailing spaces in comparisons; TRIM if matching literals).
+        value_examples: ["99592", "A419", "R6520"]
+      - name: icd_version
+        description: ICD version (9 or 10). Always include in join to d_icd_diagnoses.
+        value_examples: ["9", "10"]
+      - name: seq_num
+        description: Diagnosis priority rank within admission (1 = primary diagnosis).
+
+  - name: ICD Diagnosis Dictionary
+    target_table: mimiciv_hosp.d_icd_diagnoses
+    grain: "1 row per (icd_code, icd_version)"
+    description: >
+      Reference dictionary mapping (icd_code, icd_version) to human-readable long_title.
+      Contains both ICD-9 and ICD-10 diagnoses; search long_title case-insensitively with ILIKE.
+    synonyms: [diagnosis dictionary, icd lookup, diagnosis description]
+    certified: true
+    columns:
+      - name: long_title
+        description: Full clinical diagnosis title (e.g., Sepsis, Septic shock, Acute kidney failure).
+        value_examples: ["Severe sepsis", "Septic shock"]
+
+  - name: Laboratory Event
+    target_table: mimiciv_hosp.labevents
+    grain: "many rows per subject_id / hadm_id (high-volume event table)"
+    description: >
+      Hospital and outpatient laboratory measurements (107,727 rows). Join itemid to
+      d_labitems (NOT d_items!). Warning: hadm_id can be NULL for outpatient/pre-admission labs,
+      so time-windowed ICU joins (e.g., 7-day KDIGO baseline creatinine) must join on subject_id
+      plus charttime bounds. Multiple itemids can share a label across fluids (e.g., Blood vs
+      Urine Glucose), so always check d_labitems.fluid = 'Blood' when querying serum/blood labs.
+    synonyms: [lab result, lab value, blood test, creatinine, lactate]
+    certified: true
+    columns:
+      - name: itemid
+        description: Lab item identifier referencing mimiciv_hosp.d_labitems(itemid).
+        value_examples: ["50912", "50813", "51265", "51301"]
+      - name: valuenum
+        description: Numeric lab measurement (DOUBLE PRECISION); ignore NULLs when aggregating.
+      - name: valueuom
+        description: Lab measurement unit (e.g. mg/dL, mmol/L, K/uL).
+        value_examples: ["mg/dL", "mmol/L"]
+      - name: flag
+        description: Abnormal flag ('abnormal' when out of reference range).
+        value_examples: ["abnormal"]
+
+  - name: Lab Item Dictionary
+    target_table: mimiciv_hosp.d_labitems
+    grain: "1 row per itemid"
+    description: >
+      Lookup dictionary for labevents. Always filter fluid = 'Blood' when distinguishing
+      blood labs (e.g., Blood Glucose 50931/50809) from Urine Glucose (51478).
+    synonyms: [lab dictionary, lab test codes, d_labitems]
+    certified: true
+    columns:
+      - name: itemid
+        description: Unique lab test code.
+        value_examples: ["50912", "50813"]
+      - name: label
+        description: Lab test name (e.g., Creatinine, Lactate, Hemoglobin, Glucose).
+        value_examples: ["Creatinine", "Lactate", "Hemoglobin"]
+      - name: fluid
+        description: Specimen fluid (Blood, Urine, Other Body Fluid).
+        value_examples: ["Blood", "Urine"]
+
+  - name: Microbiology Culture Event
+    target_table: mimiciv_hosp.microbiologyevents
+    grain: "many rows per hadm_id / micro_specimen_id"
+    description: >
+      Microbiology specimen cultures, isolated organisms (org_name), and antibiotic
+      susceptibility tests (ab_name, interpretation). Positive organism cultures have
+      org_name IS NOT NULL.
+    synonyms: [culture, microbiology, organism, blood culture, susceptibility]
+    certified: true
+    columns:
+      - name: spec_type_desc
+        description: Specimen type (e.g., BLOOD CULTURE, URINE, SPUTUM).
+        value_examples: ["BLOOD CULTURE", "URINE"]
+      - name: org_name
+        description: Isolated organism name; NULL when culture showed no growth.
+        value_examples: ["STAPH AUREUS COAG +", "ESCHERICHIA COLI"]
+      - name: interpretation
+        description: Susceptibility interpretation ('S' sensitive, 'R' resistant, 'I' intermediate).
+        value_examples: ["S", "R", "I"]
+
+  - name: Medication Prescription
+    target_table: mimiciv_hosp.prescriptions
+    grain: "many rows per hadm_id"
+    description: >
+      Inpatient medication orders per admission (drug, drug_type, starttime, stoptime, route,
+      dose_val_rx, dose_unit_rx). Join key is hadm_id. Aggregate before joining to icustays.
+    synonyms: [prescription, medication order, inpatient drug, antibiotic order]
+    certified: true
+    columns:
+      - name: drug
+        description: Medication name as ordered.
+        value_examples: ["Vancomycin", "Piperacillin-Tazobactam"]
+      - name: route
+        description: Administration route (IV, PO, SC, etc.).
+        value_examples: ["IV", "PO"]
+
+  - name: Hospital Transfer
+    target_table: mimiciv_hosp.transfers
+    grain: "1 row per transfer_id"
+    description: >
+      Patient bed/ward movements across emergency department, hospital wards, and ICUs
+      (eventtype: ED, admit, transfer, discharge; careunit).
+    synonyms: [transfer, care unit movement, bed transfer]
+    certified: true
+    columns:
+      - name: eventtype
+        description: Transfer event type ('ED', 'admit', 'transfer', 'discharge').
+        value_examples: ["ED", "admit", "transfer", "discharge"]
+      - name: careunit
+        description: Physical hospital unit name.
+
+  # --- mimiciv_icu (6) ---
+  - name: ICU Stay
+    target_table: mimiciv_icu.icustays
+    grain: "1 row per stay_id (140 ICU stays across 100 patients)"
+    description: >
+      Core ICU stay episode table (1 row per stay_id). Join key is stay_id (and hadm_id to
+      admissions, subject_id to patients). Warning: 26 patients have >1 ICU stay and 9
+      admissions have >1 ICU stay. Always pre-aggregate child tables (chartevents, inputevents,
+      outputevents, procedureevents) at stay_id grain before joining across multiple child tables.
+    synonyms: [icu stay, intensive care episode, stay, icustay]
+    certified: true
+    columns:
+      - name: stay_id
+        description: Unique ICU stay ID. Bridges 1:1 to fhir_r4.fhir_encounter_icu.mimic_stay_id.
+        value_examples: ["31269608", "39765666"]
+      - name: first_careunit
+        description: Initial ICU unit (e.g., MICU, SICU, CVICU, CCU).
+      - name: intime
+        description: ICU admission timestamp (anchor for first-24h windows).
+      - name: outtime
+        description: ICU discharge timestamp.
+      - name: los
+        description: ICU length of stay in fractional days.
+
+  - name: ICU Charted Event
+    target_table: mimiciv_icu.chartevents
+    grain: "many rows per stay_id (668,862 rows)"
+    description: >
+      High-frequency ICU bedside vitals, GCS scores, and weights. Join itemid to
+      mimiciv_icu.d_items(itemid). Key itemids: 220045 Heart Rate, 220277 SpO2, 220179 NIBP
+      Systolic, 220181 NIBP Mean, 220050 ABP Systolic, 220052 ABP Mean, 226512 Admission Weight
+      (Kg), 224639 Daily Weight.
+    synonyms: [chart event, bedside vital, icu vitals, admission weight, gcs]
+    certified: true
+    columns:
+      - name: itemid
+        description: ICU item code referencing mimiciv_icu.d_items(itemid).
+        value_examples: ["220045", "220277", "226512"]
+      - name: valuenum
+        description: Numeric charted measurement.
+
+  - name: ICU Fluid & Medication Input
+    target_table: mimiciv_icu.inputevents
+    grain: "many rows per stay_id (20,404 rows)"
+    description: >
+      Continuous infusions, IV fluids, boluses, and vasopressors in the ICU. CRITICAL UNIT
+      WARNINGS: (1) amountuom mixes 9 units ('ml', 'mg', 'dose', 'units', 'mcg', 'grams',
+      'mEq', 'mEq.', 'mmol') — ALWAYS filter LOWER(amountuom) = 'ml' before summing fluid
+      intake! (2) Vasopressin (222315) rateuom is 'units/hour', whereas Norepinephrine (221906),
+      Epinephrine (221289), Phenylephrine (221749), and Dopamine (221662) use 'mcg/kg/min'.
+    synonyms: [infusion, iv fluid, vasopressor, intake, medication drip]
+    certified: true
+    columns:
+      - name: itemid
+        description: Infusion item code referencing mimiciv_icu.d_items(itemid).
+        value_examples: ["221906", "221749", "222315"]
+      - name: amount
+        description: Delivered amount in amountuom (only sum fluid volume when LOWER(amountuom)='ml').
+      - name: amountuom
+        description: Unit of amount (ml, mg, mcg, units, dose, grams, mEq, mEq., mmol).
+        value_examples: ["ml", "mg", "units"]
+      - name: rate
+        description: Infusion rate in rateuom.
+      - name: rateuom
+        description: Infusion rate unit (mcg/kg/min for catecholamines; units/hour for vasopressin).
+        value_examples: ["mcg/kg/min", "units/hour"]
+      - name: ordercategoryname
+        description: Clinical order group (e.g., '01-Drips', '08-Antibiotics (IV)', '02-Fluids (Crystalloids)').
+        value_examples: ["01-Drips", "08-Antibiotics (IV)"]
+
+  - name: ICU Fluid Output
+    target_table: mimiciv_icu.outputevents
+    grain: "many rows per stay_id (9,362 rows)"
+    description: >
+      ICU fluid outputs (urine output, drains, ultrafiltration). All demo rows are measured in
+      'ml' (valueuom = 'ml'). Pre-aggregate SUM(value) by stay_id before joining to inputevents
+      to avoid M:N Cartesian row explosion.
+    synonyms: [output, urine output, fluid output, drain output]
+    certified: true
+    columns:
+      - name: value
+        description: Output volume in mL.
+      - name: valueuom
+        description: Output unit ('ml').
+        value_examples: ["ml"]
+
+  - name: ICU Procedure Event
+    target_table: mimiciv_icu.procedureevents
+    grain: "many rows per stay_id (1,468 rows)"
+    description: >
+      Start/end timed ICU procedures such as Invasive Ventilation (itemid 225792, 60 stays),
+      Intubation (224385, 15 stays), and Non-invasive Ventilation (225794, 8 stays). Join itemid
+      to mimiciv_icu.d_items(itemid). Duration in hours is EXTRACT(EPOCH FROM (endtime - starttime))/3600.0.
+    synonyms: [icu procedure, ventilation, intubation, line placement]
+    certified: true
+    columns:
+      - name: itemid
+        description: Procedure code referencing mimiciv_icu.d_items(itemid).
+        value_examples: ["225792", "224385", "225794"]
+      - name: starttime
+        description: Procedure start timestamp.
+      - name: endtime
+        description: Procedure end timestamp.
+
+  - name: ICU Item Dictionary
+    target_table: mimiciv_icu.d_items
+    grain: "1 row per itemid"
+    description: >
+      Master dictionary for all mimiciv_icu event tables (chartevents, inputevents,
+      outputevents, procedureevents, datetimeevents, ingredientevents). Do NOT use d_items for
+      hosp.labevents (which uses mimiciv_hosp.d_labitems).
+    synonyms: [icu item dictionary, itemid lookup, d_items]
+    certified: true
+    columns:
+      - name: itemid
+        description: Unique ICU itemid.
+        value_examples: ["221906", "225792", "220045"]
+      - name: label
+        description: Clinical item label.
+        value_examples: ["Norepinephrine", "Invasive Ventilation", "Heart Rate"]
+      - name: linksto
+        description: Target ICU event table (chartevents, inputevents, outputevents, procedureevents).
+
+  # --- fhir_r4 (7) ---
+  - name: FHIR Patient
+    target_table: fhir_r4.fhir_patient
+    grain: "1 row per fhir_id (1:1 with mimiciv_hosp.patients via mimic_subject_id)"
+    description: >
+      Flattened FHIR R4 Patient resource (100 rows) carrying US Core race, ethnicity, birth_sex,
+      and marital_status extensions. Bridges cleanly to MIMIC relational tables via
+      mimic_subject_id = mimiciv_hosp.patients.subject_id.
+    synonyms: [fhir patient, us core race, us core ethnicity, patient resource]
+    certified: true
+    columns:
+      - name: fhir_id
+        description: FHIR Patient UUID primary key.
+      - name: mimic_subject_id
+        description: Exact MIMIC-IV subject_id integer key bridging fhir_r4 to mimiciv_hosp/icu.
+      - name: race
+        description: US Core Race text ('White', 'Black or African American', 'unknown', 'asked but unknown').
+        value_examples: ["White", "Black or African American"]
+
+  - name: FHIR Hospital Encounter
+    target_table: fhir_r4.fhir_encounter
+    grain: "1 row per fhir_id (275 rows, 1:1 with mimiciv_hosp.admissions via mimic_hadm_id)"
+    description: >
+      Flattened FHIR R4 hospital Encounter bridged to mimiciv_hosp.admissions via mimic_hadm_id
+      and parent of both fhir_encounter_ed and fhir_encounter_icu via part_of_encounter_fhir_id.
+    synonyms: [fhir encounter, fhir admission, encounter bridge]
+    certified: true
+    columns:
+      - name: fhir_id
+        description: FHIR Encounter UUID primary key.
+      - name: mimic_hadm_id
+        description: Bridges directly to mimiciv_hosp.admissions(hadm_id) and mimiciv_icu.icustays(hadm_id).
+
+  - name: FHIR Emergency Department Encounter
+    target_table: fhir_r4.fhir_encounter_ed
+    grain: "1 row per fhir_id (222 ED visits)"
+    description: >
+      Flattened FHIR R4 ED visit resource (MimicEncounterED) with arrival admit_source
+      ('AMBULANCE', 'WALK IN', 'OTHER', 'UNKNOWN') and discharge_disposition ('ADMITTED',
+      'HOME', etc.). Join part_of_encounter_fhir_id = fhir_encounter.fhir_id to link ED visits
+      to inpatient admissions and ICU stays.
+    synonyms: [ed visit, emergency department, triage encounter, ambulance arrival]
+    certified: true
+    columns:
+      - name: part_of_encounter_fhir_id
+        description: Links ED visit to fhir_r4.fhir_encounter(fhir_id).
+      - name: admit_source
+        description: ED arrival mode ('AMBULANCE', 'WALK IN', 'OTHER', 'UNKNOWN').
+        value_examples: ["AMBULANCE", "WALK IN"]
+      - name: discharge_disposition
+        description: ED disposition ('ADMITTED', 'HOME', etc.).
+        value_examples: ["ADMITTED", "HOME"]
+
+  - name: FHIR ICU Encounter
+    target_table: fhir_r4.fhir_encounter_icu
+    grain: "1 row per fhir_id (140 rows, 1:1 with mimiciv_icu.icustays via mimic_stay_id)"
+    description: >
+      Flattened FHIR R4 ICU Encounter bridged directly to mimiciv_icu.icustays via mimic_stay_id.
+    synonyms: [fhir icu encounter, icu fhir bridge]
+    certified: true
+    columns:
+      - name: mimic_stay_id
+        description: Bridges directly to mimiciv_icu.icustays(stay_id).
+
+  - name: FHIR ED Vital Signs Observation
+    target_table: fhir_r4.fhir_observation_vitals_ed
+    grain: "1 row per obs_row_id (7,560 flattened LOINC observations)"
+    description: >
+      Flattened FHIR R4 ED vital signs (MimicObservationVitalSignsED) with Blood Pressure panels
+      (85354-9) exploded into LOINC 8480-6 (Systolic BP, mm[Hg]) and 8462-4 (Diastolic BP,
+      mm[Hg]), alongside 8867-4 (Heart rate), 9279-1 (Respiratory rate), 2708-6 (SpO2 %),
+      and 8310-5 (Body temperature F). Warning: some rows have NULL unit or non-positive values;
+      filter value_num IS NOT NULL AND value_num > 0 when computing ratios like Shock Index.
+    synonyms: [ed vitals, triage vital signs, loinc vitals, shock index vitals]
+    certified: true
+    columns:
+      - name: loinc_code
+        description: LOINC vital code ('8867-4' HR, '8480-6' SBP, '8462-4' DBP, '2708-6' SpO2, '9279-1' RR, '8310-5' Temp).
+        value_examples: ["8867-4", "8480-6", "2708-6"]
+      - name: value_num
+        description: Numeric ED vital sign measurement.
+      - name: encounter_fhir_id
+        description: Foreign key to fhir_r4.fhir_encounter_ed(fhir_id).
+
+  - name: FHIR Condition
+    target_table: fhir_r4.fhir_condition
+    grain: "1 row per fhir_id (5,051 conditions across inpatient + ED)"
+    description: >
+      Flattened FHIR R4 Condition resources combining inpatient diagnoses (source_profile =
+      'MimicCondition') and ED diagnoses (source_profile = 'MimicConditionED'). Join
+      encounter_fhir_id to fhir_encounter(fhir_id) or fhir_encounter_ed(fhir_id).
+    synonyms: [fhir condition, ed diagnosis, fhir icd code]
+    certified: true
+    columns:
+      - name: source_profile
+        description: Profile origin ('MimicCondition' for inpatient, 'MimicConditionED' for ED).
+        value_examples: ["MimicCondition", "MimicConditionED"]
+      - name: code
+        description: ICD diagnosis code.
+
+  - name: FHIR ICU Medication Administration
+    target_table: fhir_r4.fhir_med_admin_icu
+    grain: "1 row per fhir_id (20,404 ICU medication events)"
+    description: >
+      Flattened FHIR R4 MedicationAdministration resources for ICU infusions and boluses.
+      Bridges to fhir_encounter_icu via encounter_fhir_id and carries mimic_itemid, dose_value,
+      dose_unit, rate_value, rate_unit, and method ('Bolus', 'Continuous IV').
+    synonyms: [fhir medication, fhir icu drip, med admin]
+    certified: true
+    columns:
+      - name: mimic_itemid
+        description: MIMIC-IV d_items itemid encoded in FHIR MedicationCodeableConcept.
+      - name: method
+        description: Administration method ('Bolus', 'Continuous IV').
+
+semantic_foreign_keys:
+  - from: fhir_r4.fhir_patient.mimic_subject_id
+    to: mimiciv_hosp.patients.subject_id
+    cardinality: "1:1"
+    description: Reconciles FHIR Patient UUIDs with MIMIC-IV subject_id.
+  - from: fhir_r4.fhir_encounter.mimic_hadm_id
+    to: mimiciv_hosp.admissions.hadm_id
+    cardinality: "1:1"
+    description: Reconciles FHIR Hospital Encounters with MIMIC-IV admissions.
+  - from: fhir_r4.fhir_encounter_icu.mimic_stay_id
+    to: mimiciv_icu.icustays.stay_id
+    cardinality: "1:1"
+    description: Reconciles FHIR ICU Encounters with MIMIC-IV icustays.
+  - from: fhir_r4.fhir_encounter_ed.part_of_encounter_fhir_id
+    to: fhir_r4.fhir_encounter.fhir_id
+    cardinality: "N:1"
+    description: Links ED visits to the resulting inpatient hospital encounter.
+  - from: fhir_r4.fhir_observation_vitals_ed.encounter_fhir_id
+    to: fhir_r4.fhir_encounter_ed.fhir_id
+    cardinality: "N:1"
+    description: Links ED triage vitals to the ED encounter.
+  - from: mimiciv_icu.icustays.hadm_id
+    to: mimiciv_hosp.admissions.hadm_id
+    cardinality: "N:1"
+    description: Links ICU stays to hospital admissions (up to multiple ICU stays per admission).
+  - from: mimiciv_icu.inputevents.stay_id
+    to: mimiciv_icu.icustays.stay_id
+    cardinality: "N:1"
+    description: Links ICU infusions to ICU stays; aggregate per stay_id before joining outputevents.
+  - from: mimiciv_icu.outputevents.stay_id
+    to: mimiciv_icu.icustays.stay_id
+    cardinality: "N:1"
+    description: Links ICU outputs to ICU stays; aggregate per stay_id before joining inputevents.
+
+sql_attributes:
+  - name: first_24h_net_fluid_balance_ml
+    term_name: ICU Stay
+    target_table: mimiciv_icu.icustays
+    certified: true
+    description: >
+      Net fluid balance (mL) during the first 24 hours of each ICU stay: total fluid intake
+      from inputevents (strictly filtering LOWER(amountuom) = 'ml' to exclude mg/mcg/units)
+      minus total fluid output from outputevents (ml), pre-aggregated separately by stay_id
+      to prevent Cartesian fan-out.
+    expression: |
+      WITH intake_24h AS (
+          SELECT i.stay_id,
+                 COALESCE(SUM(ie.amount), 0) AS intake_ml
+          FROM mimiciv_icu.icustays i
+          LEFT JOIN mimiciv_icu.inputevents ie
+            ON i.stay_id = ie.stay_id
+           AND LOWER(ie.amountuom) = 'ml'
+           AND ie.starttime >= i.intime
+           AND ie.starttime < i.intime + INTERVAL '24 hours'
+          GROUP BY i.stay_id
+      ),
+      output_24h AS (
+          SELECT i.stay_id,
+                 COALESCE(SUM(oe.value), 0) AS output_ml
+          FROM mimiciv_icu.icustays i
+          LEFT JOIN mimiciv_icu.outputevents oe
+            ON i.stay_id = oe.stay_id
+           AND LOWER(oe.valueuom) = 'ml'
+           AND oe.charttime >= i.intime
+           AND oe.charttime < i.intime + INTERVAL '24 hours'
+          GROUP BY i.stay_id
+      )
+      SELECT i.stay_id,
+             ROUND((in24.intake_ml - out24.output_ml)::numeric, 2) AS first_24h_net_fluid_balance_ml
+      FROM mimiciv_icu.icustays i
+      JOIN intake_24h in24 ON i.stay_id = in24.stay_id
+      JOIN output_24h out24 ON i.stay_id = out24.stay_id
+      ORDER BY i.stay_id
+
+  - name: normalized_vasopressor_nee_mcg_kg_min
+    term_name: ICU Fluid & Medication Input
+    target_table: mimiciv_icu.inputevents
+    certified: true
+    description: >
+      Norepinephrine-Equivalent (NEE) vasopressor dose rate in mcg/kg/min per ICU infusion event.
+      Converts Norepinephrine (221906 x1.0), Epinephrine (221289 x1.0), Phenylephrine (221749
+      x0.1), Dopamine (221662 x0.01), and Vasopressin (222315 recorded in units/hour ->
+      (rate / 60.0) * 2.5 to match mcg/kg/min NEE equivalence).
+    expression: |
+      SELECT ie.stay_id,
+             ie.itemid,
+             di.label AS vasopressor_name,
+             ROUND(AVG(
+                 CASE
+                     WHEN ie.itemid IN (221906, 221289) THEN ie.rate
+                     WHEN ie.itemid = 221749 THEN ie.rate * 0.1
+                     WHEN ie.itemid = 221662 THEN ie.rate * 0.01
+                     WHEN ie.itemid = 222315 THEN (ie.rate / 60.0) * 2.5
+                     ELSE NULL
+                 END
+             )::numeric, 4) AS mean_nee_mcg_kg_min
+      FROM mimiciv_icu.inputevents ie
+      JOIN mimiciv_icu.d_items di ON ie.itemid = di.itemid
+      WHERE ie.itemid IN (221906, 221289, 221749, 221662, 222315)
+        AND ie.rate IS NOT NULL
+      GROUP BY ie.stay_id, ie.itemid, di.label
+      ORDER BY ie.stay_id, ie.itemid
+
+  - name: kdigo_creatinine_aki_flag
+    term_name: ICU Stay
+    target_table: mimiciv_icu.icustays
+    certified: true
+    description: >
+      Identifies ICU stays meeting KDIGO Stage >= 1 Acute Kidney Injury by serum creatinine
+      (labevents.itemid = 50912): either >= 0.3 mg/dL rise within a 48-hour rolling window or
+      >= 1.5x rise over the 7-day rolling baseline creatinine (joining on subject_id so
+      pre-admission baseline labs are included).
+    expression: |
+      WITH cr_windows AS (
+          SELECT i.stay_id,
+                 le.valuenum,
+                 MIN(le.valuenum) OVER (
+                     PARTITION BY i.stay_id
+                     ORDER BY le.charttime
+                     RANGE BETWEEN INTERVAL '7 days' PRECEDING AND CURRENT ROW
+                 ) AS baseline_7d,
+                 MIN(le.valuenum) OVER (
+                     PARTITION BY i.stay_id
+                     ORDER BY le.charttime
+                     RANGE BETWEEN INTERVAL '48 hours' PRECEDING AND CURRENT ROW
+                 ) AS min_48h
+          FROM mimiciv_icu.icustays i
+          JOIN mimiciv_hosp.labevents le
+            ON i.subject_id = le.subject_id
+           AND le.itemid = 50912
+           AND le.valuenum IS NOT NULL
+           AND le.charttime >= i.intime - INTERVAL '7 days'
+           AND le.charttime <= COALESCE(i.outtime, i.intime + INTERVAL '30 days')
+      )
+      SELECT stay_id,
+             BOOL_OR((valuenum - min_48h) >= 0.3 OR valuenum >= 1.5 * baseline_7d)
+                 AS kdigo_creatinine_aki_flag
+      FROM cr_windows
+      GROUP BY stay_id
+      ORDER BY stay_id
+
+  - name: sepsis_icu_cohort_flag
+    term_name: ICU Stay
+    target_table: mimiciv_icu.icustays
+    certified: true
+    description: >
+      Flags ICU stays with clinically documented Sepsis or Septic Shock (ICD diagnosis
+      matching 'sepsis' or 'septic shock' via d_icd_diagnoses) alongside IV antibiotic
+      administration ('08-Antibiotics (IV)') and microbiology cultures at stay_id grain.
+    expression: |
+      WITH sepsis_hadms AS (
+          SELECT DISTINCT d.hadm_id
+          FROM mimiciv_hosp.diagnoses_icd d
+          JOIN mimiciv_hosp.d_icd_diagnoses dd
+            ON d.icd_code = dd.icd_code AND d.icd_version = dd.icd_version
+          WHERE LOWER(dd.long_title) LIKE '%sepsis%'
+             OR LOWER(dd.long_title) LIKE '%septic shock%'
+      ),
+      iv_abx_stays AS (
+          SELECT DISTINCT stay_id
+          FROM mimiciv_icu.inputevents
+          WHERE ordercategoryname = '08-Antibiotics (IV)'
+            AND stay_id IS NOT NULL
+      ),
+      culture_hadms AS (
+          SELECT DISTINCT hadm_id
+          FROM mimiciv_hosp.microbiologyevents
+          WHERE hadm_id IS NOT NULL
+      )
+      SELECT i.stay_id,
+             (sh.hadm_id IS NOT NULL) AS has_sepsis_icd,
+             (abx.stay_id IS NOT NULL) AS has_iv_antibiotics,
+             (ch.hadm_id IS NOT NULL) AS has_micro_culture
+      FROM mimiciv_icu.icustays i
+      LEFT JOIN sepsis_hadms sh ON i.hadm_id = sh.hadm_id
+      LEFT JOIN iv_abx_stays abx ON i.stay_id = abx.stay_id
+      LEFT JOIN culture_hadms ch ON i.hadm_id = ch.hadm_id
+      ORDER BY i.stay_id
+
+  - name: patient_first_stay_28d_mortality
+    term_name: Patient
+    target_table: mimiciv_hosp.patients
+    certified: true
+    description: >
+      Patient-level 28-day mortality anchored strictly to each patient's index (first) ICU
+      admission intime (DISTINCT ON subject_id ORDER BY intime ASC). Prevents double-counting
+      patients with multiple ICU stays (14 patient-level deaths vs 24 stay-level events).
+    expression: |
+      WITH index_icu AS (
+          SELECT DISTINCT ON (subject_id) subject_id, stay_id, intime
+          FROM mimiciv_icu.icustays
+          ORDER BY subject_id, intime ASC
+      )
+      SELECT idx.subject_id,
+             idx.stay_id AS index_stay_id,
+             (p.dod IS NOT NULL AND p.dod::timestamp <= idx.intime + INTERVAL '28 days')
+                 AS mortality_28d_flag
+      FROM index_icu idx
+      JOIN mimiciv_hosp.patients p ON idx.subject_id = p.subject_id
+      ORDER BY idx.subject_id
+
+  - name: first_24h_peak_lactate_mmol_l
+    term_name: ICU Stay
+    target_table: mimiciv_icu.icustays
+    certified: true
+    description: >
+      Maximum blood lactate (mmol/L, labevents.itemid = 50813, d_labitems.fluid = 'Blood')
+      measured within the first 24 hours of ICU admission (subject_id + charttime window).
+    expression: |
+      SELECT i.stay_id,
+             ROUND(MAX(le.valuenum)::numeric, 2) AS first_24h_peak_lactate_mmol_l
+      FROM mimiciv_icu.icustays i
+      JOIN mimiciv_hosp.labevents le
+        ON i.subject_id = le.subject_id
+       AND le.itemid = 50813
+       AND le.valuenum IS NOT NULL
+       AND le.charttime >= i.intime
+       AND le.charttime < i.intime + INTERVAL '24 hours'
+      GROUP BY i.stay_id
+      ORDER BY i.stay_id
+
+  - name: icu_30d_readmission_flag
+    term_name: ICU Stay
+    target_table: mimiciv_icu.icustays
+    certified: true
+    description: >
+      Identifies ICU stays that represent a readmission within 30 days of a prior ICU
+      discharge for the same subject_id using LAG(outtime) OVER (PARTITION BY subject_id
+      ORDER BY intime).
+    expression: |
+      WITH ordered_stays AS (
+          SELECT stay_id,
+                 subject_id,
+                 intime,
+                 LAG(outtime) OVER (PARTITION BY subject_id ORDER BY intime) AS prev_outtime
+          FROM mimiciv_icu.icustays
+      )
+      SELECT stay_id,
+             subject_id,
+             (prev_outtime IS NOT NULL AND intime <= prev_outtime + INTERVAL '30 days')
+                 AS readmission_30d_flag
+      FROM ordered_stays
+      ORDER BY stay_id
+
+  - name: ed_to_icu_triage_shock_index
+    term_name: FHIR ED Vital Signs Observation
+    target_table: fhir_r4.fhir_observation_vitals_ed
+    certified: true
+    description: >
+      Cross-schema ED-to-ICU Shock Index computed from FHIR R4 ED triage vital signs
+      (mean Heart Rate LOINC '8867-4' divided by mean Systolic BP LOINC '8480-6', filtering
+      value_num > 0) reconciled via fhir_encounter_ed -> fhir_encounter -> mimiciv_icu.icustays.
+    expression: |
+      WITH ed_hr AS (
+          SELECT encounter_fhir_id, AVG(value_num) AS mean_hr
+          FROM fhir_r4.fhir_observation_vitals_ed
+          WHERE loinc_code = '8867-4' AND value_num > 0
+          GROUP BY encounter_fhir_id
+      ),
+      ed_sbp AS (
+          SELECT encounter_fhir_id, AVG(value_num) AS mean_sbp
+          FROM fhir_r4.fhir_observation_vitals_ed
+          WHERE loinc_code = '8480-6' AND value_num > 0
+          GROUP BY encounter_fhir_id
+      )
+      SELECT i.stay_id,
+             ROUND((hr.mean_hr / sbp.mean_sbp)::numeric, 2) AS ed_shock_index
+      FROM mimiciv_icu.icustays i
+      JOIN fhir_r4.fhir_encounter fe ON i.hadm_id = fe.mimic_hadm_id
+      JOIN fhir_r4.fhir_encounter_ed fed ON fed.part_of_encounter_fhir_id = fe.fhir_id
+      JOIN ed_hr hr ON hr.encounter_fhir_id = fed.fhir_id
+      JOIN ed_sbp sbp ON sbp.encounter_fhir_id = fed.fhir_id
+      ORDER BY i.stay_id
+
+  - name: invasive_ventilation_duration_hours
+    term_name: ICU Procedure Event
+    target_table: mimiciv_icu.procedureevents
+    certified: true
+    description: >
+      Total invasive mechanical ventilation duration in hours per ICU stay from
+      procedureevents (itemid = 225792 'Invasive Ventilation', summing endtime - starttime).
+    expression: |
+      SELECT pe.stay_id,
+             ROUND(
+                 SUM(EXTRACT(EPOCH FROM (pe.endtime - pe.starttime)) / 3600.0)::numeric,
+                 2
+             ) AS invasive_vent_hours
+      FROM mimiciv_icu.procedureevents pe
+      WHERE pe.itemid = 225792
+        AND pe.stay_id IS NOT NULL
+        AND pe.endtime > pe.starttime
+      GROUP BY pe.stay_id
+      ORDER BY pe.stay_id
+
+  - name: first_24h_weight_normalized_urine_output_ml_kg_hr
+    term_name: ICU Stay
+    target_table: mimiciv_icu.icustays
+    certified: true
+    description: >
+      First-24h weight-normalized urine output (mL/kg/hr) per ICU stay: total 24-hour
+      outputevents (valueuom = 'ml') divided by (Admission Weight Kg chartevents.itemid = 226512
+      * 24.0).
+    expression: |
+      WITH uo_24h AS (
+          SELECT i.stay_id,
+                 SUM(oe.value) AS total_uo_ml
+          FROM mimiciv_icu.icustays i
+          JOIN mimiciv_icu.outputevents oe
+            ON i.stay_id = oe.stay_id
+           AND LOWER(oe.valueuom) = 'ml'
+           AND oe.charttime >= i.intime
+           AND oe.charttime < i.intime + INTERVAL '24 hours'
+          GROUP BY i.stay_id
+      ),
+      wt AS (
+          SELECT stay_id,
+                 AVG(valuenum) AS weight_kg
+          FROM mimiciv_icu.chartevents
+          WHERE itemid = 226512 AND valuenum > 0
+          GROUP BY stay_id
+      )
+      SELECT u.stay_id,
+             ROUND((u.total_uo_ml / (w.weight_kg * 24.0))::numeric, 2)
+                 AS uo_ml_kg_hr
+      FROM uo_24h u
+      JOIN wt w ON u.stay_id = w.stay_id
+      ORDER BY u.stay_id
+
+negative_probes:
+  - question: "List patients with outpatient brain MRI DICOM series showing glioblastoma."
+    reason: "MIMIC-IV Demo contains no radiology DICOM imaging or outpatient MRI reports."
+  - question: "What is the average BRCA1 pathogenic variant allele frequency across ICU patients?"
+    reason: "MIMIC-IV Demo contains no genomic variant or sequencing data."
+  - question: "Calculate total Medicare reimbursement dollars paid per DRG code."
+    reason: "MIMIC-IV Demo contains no dollar billing charges or payer reimbursement amounts."

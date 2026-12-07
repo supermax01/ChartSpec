@@ -1,0 +1,705 @@
+{
+  "total_verified": 75,
+  "difficulty_counts": {
+    "simple": 20,
+    "moderate": 30,
+    "hard": 25
+  },
+  "category_counts": {
+    "cryptic_lookup": 15,
+    "unit_normalization": 15,
+    "grain_fanout": 15,
+    "clinical_logic": 15,
+    "cross_schema_fhir": 15
+  },
+  "max_elapsed_ms": 56.37,
+  "results": [
+    {
+      "question_id": 1,
+      "row_count": 1,
+      "elapsed_ms": 19.52,
+      "sample_row": [
+        "2973"
+      ]
+    },
+    {
+      "question_id": 2,
+      "row_count": 1,
+      "elapsed_ms": 10.98,
+      "sample_row": [
+        "120"
+      ]
+    },
+    {
+      "question_id": 3,
+      "row_count": 1,
+      "elapsed_ms": 1.53,
+      "sample_row": [
+        "60"
+      ]
+    },
+    {
+      "question_id": 4,
+      "row_count": 1,
+      "elapsed_ms": 21.14,
+      "sample_row": [
+        "79.36"
+      ]
+    },
+    {
+      "question_id": 5,
+      "row_count": 7,
+      "elapsed_ms": 10.81,
+      "sample_row": [
+        "Medical Intensive Care Unit (MICU)",
+        "19"
+      ]
+    },
+    {
+      "question_id": 6,
+      "row_count": 2,
+      "elapsed_ms": 18.08,
+      "sample_row": [
+        "Arterial Blood Pressure systolic",
+        "113.82"
+      ]
+    },
+    {
+      "question_id": 7,
+      "row_count": 1,
+      "elapsed_ms": 56.37,
+      "sample_row": [
+        "35"
+      ]
+    },
+    {
+      "question_id": 8,
+      "row_count": 5,
+      "elapsed_ms": 0.86,
+      "sample_row": [
+        "ESCHERICHIA COLI",
+        "38"
+      ]
+    },
+    {
+      "question_id": 9,
+      "row_count": 3,
+      "elapsed_ms": 0.84,
+      "sample_row": [
+        "Heart Rate",
+        "68.28"
+      ]
+    },
+    {
+      "question_id": 10,
+      "row_count": 1,
+      "elapsed_ms": 5.66,
+      "sample_row": [
+        "3.90",
+        "16.90"
+      ]
+    },
+    {
+      "question_id": 11,
+      "row_count": 5,
+      "elapsed_ms": 13.76,
+      "sample_row": [
+        "30665396",
+        "3"
+      ]
+    },
+    {
+      "question_id": 12,
+      "row_count": 5,
+      "elapsed_ms": 0.84,
+      "sample_row": [
+        "ERYTHROMYCIN",
+        "18"
+      ]
+    },
+    {
+      "question_id": 13,
+      "row_count": 1,
+      "elapsed_ms": 8.93,
+      "sample_row": [
+        "12"
+      ]
+    },
+    {
+      "question_id": 14,
+      "row_count": 1,
+      "elapsed_ms": 0.96,
+      "sample_row": [
+        "2"
+      ]
+    },
+    {
+      "question_id": 15,
+      "row_count": 1,
+      "elapsed_ms": 4.6,
+      "sample_row": [
+        "21",
+        "32.14"
+      ]
+    },
+    {
+      "question_id": 16,
+      "row_count": 1,
+      "elapsed_ms": 0.47,
+      "sample_row": [
+        "9512.30"
+      ]
+    },
+    {
+      "question_id": 17,
+      "row_count": 1,
+      "elapsed_ms": 1.57,
+      "sample_row": [
+        "55",
+        "9",
+        "2.2516"
+      ]
+    },
+    {
+      "question_id": 18,
+      "row_count": 9,
+      "elapsed_ms": 1.68,
+      "sample_row": [
+        "ml",
+        "10676"
+      ]
+    },
+    {
+      "question_id": 19,
+      "row_count": 1,
+      "elapsed_ms": 1.28,
+      "sample_row": [
+        "1319257.00"
+      ]
+    },
+    {
+      "question_id": 20,
+      "row_count": 3,
+      "elapsed_ms": 2.91,
+      "sample_row": [
+        "Potassium Chloride",
+        "7100.79"
+      ]
+    },
+    {
+      "question_id": 21,
+      "row_count": 5,
+      "elapsed_ms": 1.73,
+      "sample_row": [
+        "Norepinephrine",
+        "33",
+        "0.1891"
+      ]
+    },
+    {
+      "question_id": 22,
+      "row_count": 5,
+      "elapsed_ms": 2.8,
+      "sample_row": [
+        "38197705",
+        "16917.15"
+      ]
+    },
+    {
+      "question_id": 23,
+      "row_count": 5,
+      "elapsed_ms": 1.07,
+      "sample_row": [
+        "30955999",
+        "7.5604"
+      ]
+    },
+    {
+      "question_id": 24,
+      "row_count": 1,
+      "elapsed_ms": 11.28,
+      "sample_row": [
+        "98.60",
+        "37.00"
+      ]
+    },
+    {
+      "question_id": 25,
+      "row_count": 2,
+      "elapsed_ms": 2.09,
+      "sample_row": [
+        "02-Fluids (Crystalloids)",
+        "133",
+        "458252.84"
+      ]
+    },
+    {
+      "question_id": 26,
+      "row_count": 5,
+      "elapsed_ms": 1.41,
+      "sample_row": [
+        "35258379",
+        "0.3403"
+      ]
+    },
+    {
+      "question_id": 27,
+      "row_count": 5,
+      "elapsed_ms": 11.75,
+      "sample_row": [
+        "32119961",
+        "0.02"
+      ]
+    },
+    {
+      "question_id": 28,
+      "row_count": 2,
+      "elapsed_ms": 12.63,
+      "sample_row": [
+        "False",
+        "108",
+        "9.26"
+      ]
+    },
+    {
+      "question_id": 29,
+      "row_count": 5,
+      "elapsed_ms": 4.29,
+      "sample_row": [
+        "Propofol",
+        "237217.33"
+      ]
+    },
+    {
+      "question_id": 30,
+      "row_count": 1,
+      "elapsed_ms": 1.18,
+      "sample_row": [
+        "8",
+        "8.87"
+      ]
+    },
+    {
+      "question_id": 31,
+      "row_count": 1,
+      "elapsed_ms": 0.5,
+      "sample_row": [
+        "26"
+      ]
+    },
+    {
+      "question_id": 32,
+      "row_count": 1,
+      "elapsed_ms": 0.35,
+      "sample_row": [
+        "9"
+      ]
+    },
+    {
+      "question_id": 33,
+      "row_count": 1,
+      "elapsed_ms": 0.5,
+      "sample_row": [
+        "61.75",
+        "62.01"
+      ]
+    },
+    {
+      "question_id": 34,
+      "row_count": 1,
+      "elapsed_ms": 0.42,
+      "sample_row": [
+        "15",
+        "15"
+      ]
+    },
+    {
+      "question_id": 35,
+      "row_count": 1,
+      "elapsed_ms": 0.53,
+      "sample_row": [
+        "31269608",
+        "9512.30",
+        "11037.00"
+      ]
+    },
+    {
+      "question_id": 36,
+      "row_count": 1,
+      "elapsed_ms": 0.37,
+      "sample_row": [
+        "128",
+        "4.02"
+      ]
+    },
+    {
+      "question_id": 37,
+      "row_count": 2,
+      "elapsed_ms": 4.11,
+      "sample_row": [
+        "False",
+        "114",
+        "3.15"
+      ]
+    },
+    {
+      "question_id": 38,
+      "row_count": 2,
+      "elapsed_ms": 0.64,
+      "sample_row": [
+        "F",
+        "43",
+        "133",
+        "3.09"
+      ]
+    },
+    {
+      "question_id": 39,
+      "row_count": 1,
+      "elapsed_ms": 0.96,
+      "sample_row": [
+        "45",
+        "12"
+      ]
+    },
+    {
+      "question_id": 40,
+      "row_count": 1,
+      "elapsed_ms": 4.15,
+      "sample_row": [
+        "59",
+        "12.93"
+      ]
+    },
+    {
+      "question_id": 41,
+      "row_count": 1,
+      "elapsed_ms": 0.51,
+      "sample_row": [
+        "14",
+        "24"
+      ]
+    },
+    {
+      "question_id": 42,
+      "row_count": 1,
+      "elapsed_ms": 4.7,
+      "sample_row": [
+        "11582.60",
+        "9423.26",
+        "2.91"
+      ]
+    },
+    {
+      "question_id": 43,
+      "row_count": 5,
+      "elapsed_ms": 0.5,
+      "sample_row": [
+        "10003400",
+        "3",
+        "31.90"
+      ]
+    },
+    {
+      "question_id": 44,
+      "row_count": 5,
+      "elapsed_ms": 11.8,
+      "sample_row": [
+        "33281088",
+        "80.53",
+        "264.50"
+      ]
+    },
+    {
+      "question_id": 45,
+      "row_count": 9,
+      "elapsed_ms": 0.53,
+      "sample_row": [
+        "Medical Intensive Care Unit (MICU)",
+        "29",
+        "23",
+        "4.02"
+      ]
+    },
+    {
+      "question_id": 46,
+      "row_count": 1,
+      "elapsed_ms": 4.06,
+      "sample_row": [
+        "140",
+        "2169.66"
+      ]
+    },
+    {
+      "question_id": 47,
+      "row_count": 1,
+      "elapsed_ms": 0.55,
+      "sample_row": [
+        "60",
+        "80.18"
+      ]
+    },
+    {
+      "question_id": 48,
+      "row_count": 1,
+      "elapsed_ms": 0.46,
+      "sample_row": [
+        "21"
+      ]
+    },
+    {
+      "question_id": 49,
+      "row_count": 1,
+      "elapsed_ms": 0.49,
+      "sample_row": [
+        "100",
+        "14",
+        "14.00"
+      ]
+    },
+    {
+      "question_id": 50,
+      "row_count": 1,
+      "elapsed_ms": 2.06,
+      "sample_row": [
+        "48"
+      ]
+    },
+    {
+      "question_id": 51,
+      "row_count": 5,
+      "elapsed_ms": 0.77,
+      "sample_row": [
+        "32359580",
+        "13.20"
+      ]
+    },
+    {
+      "question_id": 52,
+      "row_count": 1,
+      "elapsed_ms": 5.53,
+      "sample_row": [
+        "24"
+      ]
+    },
+    {
+      "question_id": 53,
+      "row_count": 2,
+      "elapsed_ms": 4.33,
+      "sample_row": [
+        "0",
+        "120",
+        "2359.34"
+      ]
+    },
+    {
+      "question_id": 54,
+      "row_count": 5,
+      "elapsed_ms": 0.59,
+      "sample_row": [
+        "32359580",
+        "484.18"
+      ]
+    },
+    {
+      "question_id": 55,
+      "row_count": 2,
+      "elapsed_ms": 1.82,
+      "sample_row": [
+        "False",
+        "92",
+        "2.56"
+      ]
+    },
+    {
+      "question_id": 56,
+      "row_count": 1,
+      "elapsed_ms": 7.63,
+      "sample_row": [
+        "26",
+        "3259.35",
+        "8"
+      ]
+    },
+    {
+      "question_id": 57,
+      "row_count": 1,
+      "elapsed_ms": 2.2,
+      "sample_row": [
+        "32",
+        "7.17"
+      ]
+    },
+    {
+      "question_id": 58,
+      "row_count": 1,
+      "elapsed_ms": 2.61,
+      "sample_row": [
+        "38"
+      ]
+    },
+    {
+      "question_id": 59,
+      "row_count": 1,
+      "elapsed_ms": 0.78,
+      "sample_row": [
+        "4",
+        "1"
+      ]
+    },
+    {
+      "question_id": 60,
+      "row_count": 2,
+      "elapsed_ms": 0.49,
+      "sample_row": [
+        "False",
+        "119",
+        "3.66"
+      ]
+    },
+    {
+      "question_id": 61,
+      "row_count": 4,
+      "elapsed_ms": 0.56,
+      "sample_row": [
+        "White",
+        "72"
+      ]
+    },
+    {
+      "question_id": 62,
+      "row_count": 4,
+      "elapsed_ms": 0.39,
+      "sample_row": [
+        "AMBULANCE",
+        "133"
+      ]
+    },
+    {
+      "question_id": 63,
+      "row_count": 2,
+      "elapsed_ms": 1.46,
+      "sample_row": [
+        "MimicCondition",
+        "4506",
+        "100"
+      ]
+    },
+    {
+      "question_id": 64,
+      "row_count": 6,
+      "elapsed_ms": 1.25,
+      "sample_row": [
+        "8867-4",
+        "Heart rate",
+        "1206",
+        "87.14"
+      ]
+    },
+    {
+      "question_id": 65,
+      "row_count": 3,
+      "elapsed_ms": 0.65,
+      "sample_row": [
+        "AMBULANCE",
+        "53",
+        "3.22"
+      ]
+    },
+    {
+      "question_id": 66,
+      "row_count": 5,
+      "elapsed_ms": 1.31,
+      "sample_row": [
+        "37267577",
+        "1.29"
+      ]
+    },
+    {
+      "question_id": 67,
+      "row_count": 4,
+      "elapsed_ms": 0.52,
+      "sample_row": [
+        "White",
+        "102",
+        "72",
+        "3.60"
+      ]
+    },
+    {
+      "question_id": 68,
+      "row_count": 1,
+      "elapsed_ms": 0.76,
+      "sample_row": [
+        "5",
+        "3"
+      ]
+    },
+    {
+      "question_id": 69,
+      "row_count": 5,
+      "elapsed_ms": 6.66,
+      "sample_row": [
+        "NaCl 0.9%",
+        "125"
+      ]
+    },
+    {
+      "question_id": 70,
+      "row_count": 2,
+      "elapsed_ms": 0.69,
+      "sample_row": [
+        "False",
+        "150",
+        "9.17"
+      ]
+    },
+    {
+      "question_id": 71,
+      "row_count": 2,
+      "elapsed_ms": 5.32,
+      "sample_row": [
+        "False",
+        "59",
+        "1756.29",
+        "15.25"
+      ]
+    },
+    {
+      "question_id": 72,
+      "row_count": 1,
+      "elapsed_ms": 0.91,
+      "sample_row": [
+        "0"
+      ]
+    },
+    {
+      "question_id": 73,
+      "row_count": 2,
+      "elapsed_ms": 1.48,
+      "sample_row": [
+        "False",
+        "57",
+        "26.32"
+      ]
+    },
+    {
+      "question_id": 74,
+      "row_count": 5,
+      "elapsed_ms": 0.9,
+      "sample_row": [
+        "Unspecified essential hypertension",
+        "6"
+      ]
+    },
+    {
+      "question_id": 75,
+      "row_count": 1,
+      "elapsed_ms": 0.88,
+      "sample_row": [
+        "33",
+        "33"
+      ]
+    }
+  ]
+}

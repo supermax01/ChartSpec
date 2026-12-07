@@ -1,0 +1,30 @@
+{
+  "name": "fhir_condition",
+  "schema": "fhir_r4",
+  "resource": "Condition",
+  "description": "FHIR R4 diagnoses from inpatient admissions (MimicCondition) and ED visits (MimicConditionED).",
+  "source_files": ["fhir/MimicCondition.ndjson.gz", "fhir/MimicConditionED.ndjson.gz"],
+  "primary_key": ["fhir_id"],
+  "foreign_keys": [
+    {
+      "name": "fhir_condition_patient_fk",
+      "columns": ["patient_fhir_id"],
+      "references": "fhir_r4.fhir_patient(fhir_id)"
+    }
+  ],
+  "indexes": [
+    {"name": "fhir_condition_patient_idx", "columns": ["patient_fhir_id"]},
+    {"name": "fhir_condition_encounter_idx", "columns": ["encounter_fhir_id"]},
+    {"name": "fhir_condition_code_idx", "columns": ["code"]}
+  ],
+  "columns": [
+    {"name": "fhir_id", "sql_type": "TEXT", "nullable": false, "path": "id", "description": "FHIR Condition UUID"},
+    {"name": "patient_fhir_id", "sql_type": "TEXT", "nullable": false, "path": "subject.reference", "transform": "ref_id", "description": "FHIR Patient UUID"},
+    {"name": "encounter_fhir_id", "sql_type": "TEXT", "path": "encounter.reference", "transform": "ref_id", "description": "FHIR Encounter or ED Encounter UUID"},
+    {"name": "code", "sql_type": "TEXT", "path": "code.coding[0].code", "description": "ICD-9 or ICD-10 diagnosis code"},
+    {"name": "code_system", "sql_type": "TEXT", "path": "code.coding[0].system", "description": "Terminology system URI"},
+    {"name": "display", "sql_type": "TEXT", "path": "code.coding[0].display", "description": "Diagnosis text description"},
+    {"name": "category", "sql_type": "TEXT", "path": "category[0].coding[0].code", "description": "Condition category (e.g. encounter-diagnosis)"},
+    {"name": "source_profile", "sql_type": "TEXT", "const": "$source_tag", "description": "Source NDJSON file profile (MimicCondition or MimicConditionED)"}
+  ]
+}

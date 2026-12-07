@@ -1,0 +1,32 @@
+{
+  "name": "fhir_patient",
+  "schema": "fhir_r4",
+  "resource": "Patient",
+  "description": "FHIR R4 Patient demographics reconciled 1:1 with mimiciv_hosp.patients via mimic_subject_id.",
+  "source_files": ["fhir/MimicPatient.ndjson.gz"],
+  "primary_key": ["fhir_id"],
+  "unique_constraints": [
+    {"name": "fhir_patient_subject_uq", "columns": ["mimic_subject_id"]}
+  ],
+  "foreign_keys": [
+    {
+      "name": "fhir_patient_mimic_fk",
+      "columns": ["mimic_subject_id"],
+      "references": "mimiciv_hosp.patients(subject_id)"
+    }
+  ],
+  "indexes": [
+    {"name": "fhir_patient_subject_idx", "columns": ["mimic_subject_id"]}
+  ],
+  "columns": [
+    {"name": "fhir_id", "sql_type": "TEXT", "nullable": false, "path": "id", "description": "FHIR Patient resource UUID"},
+    {"name": "mimic_subject_id", "sql_type": "INTEGER", "nullable": false, "path": "identifier[system=http://mimic.mit.edu/fhir/mimic/identifier/patient].value", "description": "MIMIC-IV subject_id linking FHIR Patient to mimiciv_hosp.patients"},
+    {"name": "gender", "sql_type": "TEXT", "path": "gender", "description": "Administrative gender"},
+    {"name": "birth_date", "sql_type": "DATE", "path": "birthDate", "description": "De-identified anchor birth date"},
+    {"name": "race", "sql_type": "TEXT", "path": "extension[url=http://hl7.org/fhir/us/core/StructureDefinition/us-core-race].extension[url=text].valueString", "description": "US Core Race text"},
+    {"name": "ethnicity", "sql_type": "TEXT", "path": "extension[url=http://hl7.org/fhir/us/core/StructureDefinition/us-core-ethnicity].extension[url=text].valueString", "description": "US Core Ethnicity text"},
+    {"name": "birth_sex", "sql_type": "TEXT", "path": "extension[url=http://hl7.org/fhir/us/core/StructureDefinition/us-core-birthsex].valueCode", "description": "US Core Birth Sex code"},
+    {"name": "marital_status", "sql_type": "TEXT", "path": "maritalStatus.coding[0].code", "description": "Marital status code"},
+    {"name": "language", "sql_type": "TEXT", "path": "communication[0].language.coding[0].code", "description": "Primary communication language code"}
+  ]
+}

@@ -1,0 +1,52 @@
+[
+  {
+    "name": "first_24h_net_fluid_balance_ml",
+    "description": "Net fluid balance (mL) during the first 24 hours of each ICU stay: total fluid intake from inputevents (strictly filtering LOWER(amountuom) = 'ml' to exclude mg/mcg/units) minus total fluid output from outputevents (ml), pre-aggregated separately by stay_id to prevent Cartesian fan-out.",
+    "sql": "WITH intake_24h AS (\n    SELECT i.stay_id,\n           COALESCE(SUM(ie.amount), 0) AS intake_ml\n    FROM mimiciv_icu.icustays i\n    LEFT JOIN mimiciv_icu.inputevents ie\n      ON i.stay_id = ie.stay_id\n     AND LOWER(ie.amountuom) = 'ml'\n     AND ie.starttime >= i.intime\n     AND ie.starttime < i.intime + INTERVAL '24 hours'\n    GROUP BY i.stay_id\n),\noutput_24h AS (\n    SELECT i.stay_id,\n           COALESCE(SUM(oe.value), 0) AS output_ml\n    FROM mimiciv_icu.icustays i\n    LEFT JOIN mimiciv_icu.outputevents oe\n      ON i.stay_id = oe.stay_id\n     AND LOWER(oe.valueuom) = 'ml'\n     AND oe.charttime >= i.intime\n     AND oe.charttime < i.intime + INTERVAL '24 hours'\n    GROUP BY i.stay_id\n)\nSELECT i.stay_id,\n       ROUND((in24.intake_ml - out24.output_ml)::numeric, 2) AS first_24h_net_fluid_balance_ml\nFROM mimiciv_icu.icustays i\nJOIN intake_24h in24 ON i.stay_id = in24.stay_id\nJOIN output_24h out24 ON i.stay_id = out24.stay_id\nORDER BY i.stay_id"
+  },
+  {
+    "name": "normalized_vasopressor_nee_mcg_kg_min",
+    "description": "Norepinephrine-Equivalent (NEE) vasopressor dose rate in mcg/kg/min per ICU infusion event. Converts Norepinephrine (221906 x1.0), Epinephrine (221289 x1.0), Phenylephrine (221749 x0.1), Dopamine (221662 x0.01), and Vasopressin (222315 recorded in units/hour -> (rate / 60.0) * 2.5 to match mcg/kg/min NEE equivalence).",
+    "sql": "SELECT ie.stay_id,\n       ie.itemid,\n       di.label AS vasopressor_name,\n       ROUND(AVG(\n           CASE\n               WHEN ie.itemid IN (221906, 221289) THEN ie.rate\n               WHEN ie.itemid = 221749 THEN ie.rate * 0.1\n               WHEN ie.itemid = 221662 THEN ie.rate * 0.01\n               WHEN ie.itemid = 222315 THEN (ie.rate / 60.0) * 2.5\n               ELSE NULL\n           END\n       )::numeric, 4) AS mean_nee_mcg_kg_min\nFROM mimiciv_icu.inputevents ie\nJOIN mimiciv_icu.d_items di ON ie.itemid = di.itemid\nWHERE ie.itemid IN (221906, 221289, 221749, 221662, 222315)\n  AND ie.rate IS NOT NULL\nGROUP BY ie.stay_id, ie.itemid, di.label\nORDER BY ie.stay_id, ie.itemid"
+  },
+  {
+    "name": "kdigo_creatinine_aki_flag",
+    "description": "Identifies ICU stays meeting KDIGO Stage >= 1 Acute Kidney Injury by serum creatinine (labevents.itemid = 50912): either >= 0.3 mg/dL rise within a 48-hour rolling window or >= 1.5x rise over the 7-day rolling baseline creatinine (joining on subject_id so pre-admission baseline labs are included).",
+    "sql": "WITH cr_windows AS (\n    SELECT i.stay_id,\n           le.valuenum,\n           MIN(le.valuenum) OVER (\n               PARTITION BY i.stay_id\n               ORDER BY le.charttime\n               RANGE BETWEEN INTERVAL '7 days' PRECEDING AND CURRENT ROW\n           ) AS baseline_7d,\n           MIN(le.valuenum) OVER (\n               PARTITION BY i.stay_id\n               ORDER BY le.charttime\n               RANGE BETWEEN INTERVAL '48 hours' PRECEDING AND CURRENT ROW\n           ) AS min_48h\n    FROM mimiciv_icu.icustays i\n    JOIN mimiciv_hosp.labevents le\n      ON i.subject_id = le.subject_id\n     AND le.itemid = 50912\n     AND le.valuenum IS NOT NULL\n     AND le.charttime >= i.intime - INTERVAL '7 days'\n     AND le.charttime <= COALESCE(i.outtime, i.intime + INTERVAL '30 days')\n)\nSELECT stay_id,\n       BOOL_OR((valuenum - min_48h) >= 0.3 OR valuenum >= 1.5 * baseline_7d)\n           AS kdigo_creatinine_aki_flag\nFROM cr_windows\nGROUP BY stay_id\nORDER BY stay_id"
+  },
+  {
+    "name": "sepsis_icu_cohort_flag",
+    "description": "Flags ICU stays with clinically documented Sepsis or Septic Shock (ICD diagnosis matching 'sepsis' or 'septic shock' via d_icd_diagnoses) alongside IV antibiotic administration ('08-Antibiotics (IV)') and microbiology cultures at stay_id grain.",
+    "sql": "WITH sepsis_hadms AS (\n    SELECT DISTINCT d.hadm_id\n    FROM mimiciv_hosp.diagnoses_icd d\n    JOIN mimiciv_hosp.d_icd_diagnoses dd\n      ON d.icd_code = dd.icd_code AND d.icd_version = dd.icd_version\n    WHERE LOWER(dd.long_title) LIKE '%sepsis%'\n       OR LOWER(dd.long_title) LIKE '%septic shock%'\n),\niv_abx_stays AS (\n    SELECT DISTINCT stay_id\n    FROM mimiciv_icu.inputevents\n    WHERE ordercategoryname = '08-Antibiotics (IV)'\n      AND stay_id IS NOT NULL\n),\nculture_hadms AS (\n    SELECT DISTINCT hadm_id\n    FROM mimiciv_hosp.microbiologyevents\n    WHERE hadm_id IS NOT NULL\n)\nSELECT i.stay_id,\n       (sh.hadm_id IS NOT NULL) AS has_sepsis_icd,\n       (abx.stay_id IS NOT NULL) AS has_iv_antibiotics,\n       (ch.hadm_id IS NOT NULL) AS has_micro_culture\nFROM mimiciv_icu.icustays i\nLEFT JOIN sepsis_hadms sh ON i.hadm_id = sh.hadm_id\nLEFT JOIN iv_abx_stays abx ON i.stay_id = abx.stay_id\nLEFT JOIN culture_hadms ch ON i.hadm_id = ch.hadm_id\nORDER BY i.stay_id"
+  },
+  {
+    "name": "patient_first_stay_28d_mortality",
+    "description": "Patient-level 28-day mortality anchored strictly to each patient's index (first) ICU admission intime (DISTINCT ON subject_id ORDER BY intime ASC). Prevents double-counting patients with multiple ICU stays (14 patient-level deaths vs 24 stay-level events).",
+    "sql": "WITH index_icu AS (\n    SELECT DISTINCT ON (subject_id) subject_id, stay_id, intime\n    FROM mimiciv_icu.icustays\n    ORDER BY subject_id, intime ASC\n)\nSELECT idx.subject_id,\n       idx.stay_id AS index_stay_id,\n       (p.dod IS NOT NULL AND p.dod::timestamp <= idx.intime + INTERVAL '28 days')\n           AS mortality_28d_flag\nFROM index_icu idx\nJOIN mimiciv_hosp.patients p ON idx.subject_id = p.subject_id\nORDER BY idx.subject_id"
+  },
+  {
+    "name": "first_24h_peak_lactate_mmol_l",
+    "description": "Maximum blood lactate (mmol/L, labevents.itemid = 50813, d_labitems.fluid = 'Blood') measured within the first 24 hours of ICU admission (subject_id + charttime window).",
+    "sql": "SELECT i.stay_id,\n       ROUND(MAX(le.valuenum)::numeric, 2) AS first_24h_peak_lactate_mmol_l\nFROM mimiciv_icu.icustays i\nJOIN mimiciv_hosp.labevents le\n  ON i.subject_id = le.subject_id\n AND le.itemid = 50813\n AND le.valuenum IS NOT NULL\n AND le.charttime >= i.intime\n AND le.charttime < i.intime + INTERVAL '24 hours'\nGROUP BY i.stay_id\nORDER BY i.stay_id"
+  },
+  {
+    "name": "icu_30d_readmission_flag",
+    "description": "Identifies ICU stays that represent a readmission within 30 days of a prior ICU discharge for the same subject_id using LAG(outtime) OVER (PARTITION BY subject_id ORDER BY intime).",
+    "sql": "WITH ordered_stays AS (\n    SELECT stay_id,\n           subject_id,\n           intime,\n           LAG(outtime) OVER (PARTITION BY subject_id ORDER BY intime) AS prev_outtime\n    FROM mimiciv_icu.icustays\n)\nSELECT stay_id,\n       subject_id,\n       (prev_outtime IS NOT NULL AND intime <= prev_outtime + INTERVAL '30 days')\n           AS readmission_30d_flag\nFROM ordered_stays\nORDER BY stay_id"
+  },
+  {
+    "name": "ed_to_icu_triage_shock_index",
+    "description": "Cross-schema ED-to-ICU Shock Index computed from FHIR R4 ED triage vital signs (mean Heart Rate LOINC '8867-4' divided by mean Systolic BP LOINC '8480-6', filtering value_num > 0) reconciled via fhir_encounter_ed -> fhir_encounter -> mimiciv_icu.icustays.",
+    "sql": "WITH ed_hr AS (\n    SELECT encounter_fhir_id, AVG(value_num) AS mean_hr\n    FROM fhir_r4.fhir_observation_vitals_ed\n    WHERE loinc_code = '8867-4' AND value_num > 0\n    GROUP BY encounter_fhir_id\n),\ned_sbp AS (\n    SELECT encounter_fhir_id, AVG(value_num) AS mean_sbp\n    FROM fhir_r4.fhir_observation_vitals_ed\n    WHERE loinc_code = '8480-6' AND value_num > 0\n    GROUP BY encounter_fhir_id\n)\nSELECT i.stay_id,\n       ROUND((hr.mean_hr / sbp.mean_sbp)::numeric, 2) AS ed_shock_index\nFROM mimiciv_icu.icustays i\nJOIN fhir_r4.fhir_encounter fe ON i.hadm_id = fe.mimic_hadm_id\nJOIN fhir_r4.fhir_encounter_ed fed ON fed.part_of_encounter_fhir_id = fe.fhir_id\nJOIN ed_hr hr ON hr.encounter_fhir_id = fed.fhir_id\nJOIN ed_sbp sbp ON sbp.encounter_fhir_id = fed.fhir_id\nORDER BY i.stay_id"
+  },
+  {
+    "name": "invasive_ventilation_duration_hours",
+    "description": "Total invasive mechanical ventilation duration in hours per ICU stay from procedureevents (itemid = 225792 'Invasive Ventilation', summing endtime - starttime).",
+    "sql": "SELECT pe.stay_id,\n       ROUND(\n           SUM(EXTRACT(EPOCH FROM (pe.endtime - pe.starttime)) / 3600.0)::numeric,\n           2\n       ) AS invasive_vent_hours\nFROM mimiciv_icu.procedureevents pe\nWHERE pe.itemid = 225792\n  AND pe.stay_id IS NOT NULL\n  AND pe.endtime > pe.starttime\nGROUP BY pe.stay_id\nORDER BY pe.stay_id"
+  },
+  {
+    "name": "first_24h_weight_normalized_urine_output_ml_kg_hr",
+    "description": "First-24h weight-normalized urine output (mL/kg/hr) per ICU stay: total 24-hour outputevents (valueuom = 'ml') divided by (Admission Weight Kg chartevents.itemid = 226512 * 24.0).",
+    "sql": "WITH uo_24h AS (\n    SELECT i.stay_id,\n           SUM(oe.value) AS total_uo_ml\n    FROM mimiciv_icu.icustays i\n    JOIN mimiciv_icu.outputevents oe\n      ON i.stay_id = oe.stay_id\n     AND LOWER(oe.valueuom) = 'ml'\n     AND oe.charttime >= i.intime\n     AND oe.charttime < i.intime + INTERVAL '24 hours'\n    GROUP BY i.stay_id\n),\nwt AS (\n    SELECT stay_id,\n           AVG(valuenum) AS weight_kg\n    FROM mimiciv_icu.chartevents\n    WHERE itemid = 226512 AND valuenum > 0\n    GROUP BY stay_id\n)\nSELECT u.stay_id,\n       ROUND((u.total_uo_ml / (w.weight_kg * 24.0))::numeric, 2)\n           AS uo_ml_kg_hr\nFROM uo_24h u\nJOIN wt w ON u.stay_id = w.stay_id\nORDER BY u.stay_id"
+  }
+]

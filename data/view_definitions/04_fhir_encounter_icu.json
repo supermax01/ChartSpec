@@ -1,0 +1,33 @@
+{
+  "name": "fhir_encounter_icu",
+  "schema": "fhir_r4",
+  "resource": "Encounter",
+  "description": "FHIR R4 ICU Encounter bridged to mimiciv_icu.icustays via mimic_stay_id.",
+  "source_files": ["fhir/MimicEncounterICU.ndjson.gz"],
+  "primary_key": ["fhir_id"],
+  "foreign_keys": [
+    {
+      "name": "fhir_encounter_icu_patient_fk",
+      "columns": ["patient_fhir_id"],
+      "references": "fhir_r4.fhir_patient(fhir_id)"
+    },
+    {
+      "name": "fhir_encounter_icu_stay_fk",
+      "columns": ["mimic_stay_id"],
+      "references": "mimiciv_icu.icustays(stay_id)"
+    }
+  ],
+  "indexes": [
+    {"name": "fhir_encounter_icu_patient_idx", "columns": ["patient_fhir_id"]},
+    {"name": "fhir_encounter_icu_partof_idx", "columns": ["part_of_encounter_fhir_id"]},
+    {"name": "fhir_encounter_icu_stay_idx", "columns": ["mimic_stay_id"]}
+  ],
+  "columns": [
+    {"name": "fhir_id", "sql_type": "TEXT", "nullable": false, "path": "id", "description": "FHIR ICU Encounter UUID"},
+    {"name": "patient_fhir_id", "sql_type": "TEXT", "nullable": false, "path": "subject.reference", "transform": "ref_id", "description": "FHIR Patient UUID"},
+    {"name": "part_of_encounter_fhir_id", "sql_type": "TEXT", "path": "partOf.reference", "transform": "ref_id", "description": "Parent hospital FHIR Encounter UUID"},
+    {"name": "mimic_stay_id", "sql_type": "INTEGER", "path": "identifier[system=http://mimic.mit.edu/fhir/mimic/identifier/encounter-icu].value", "description": "MIMIC-IV ICU stay_id"},
+    {"name": "period_start", "sql_type": "TIMESTAMPTZ", "path": "period.start", "description": "ICU encounter start timestamp"},
+    {"name": "period_end", "sql_type": "TIMESTAMPTZ", "path": "period.end", "description": "ICU encounter end timestamp"}
+  ]
+}

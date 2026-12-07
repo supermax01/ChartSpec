@@ -1,0 +1,917 @@
+{
+  "generated_from": "chartspec_clinical (MIMIC-IV Demo v2.2 + MIMIC-IV FHIR Demo v2.1.0)",
+  "ontology_sha256": "7b05a41707c1cbf2f0090fa2c31cf78d8343be9c7f2d92023948b31cca9262d6",
+  "presets": [
+    {
+      "id": "sepsis-fluid-balance",
+      "title": "Sepsis-3 ICU First-24h Net Fluid Balance",
+      "category": "clinical_logic",
+      "question": "Show the top 12 Sepsis ICU stays by first-24h net fluid balance (mL) alongside 28-day mortality status.",
+      "silent_trap_avoided": "Filters inputevents to LOWER(amountuom) = 'ml' (excluding 9,728 mg/mcg/units drug rows) and aggregates intake and output in separate stay_id CTEs before joining to prevent M:N Cartesian fan-out.",
+      "sql_code": "WITH sepsis_hadms AS (\n  SELECT DISTINCT d.hadm_id\n  FROM mimiciv_hosp.diagnoses_icd d\n  JOIN mimiciv_hosp.d_icd_diagnoses dd\n    ON d.icd_code = dd.icd_code AND d.icd_version = dd.icd_version\n  WHERE LOWER(dd.long_title) LIKE '%sepsis%'\n     OR LOWER(dd.long_title) LIKE '%septic shock%'\n),\nintake_24h AS (\n  SELECT i.stay_id, COALESCE(SUM(ie.amount), 0) AS intake_ml\n  FROM mimiciv_icu.icustays i\n  LEFT JOIN mimiciv_icu.inputevents ie\n    ON i.stay_id = ie.stay_id\n   AND LOWER(ie.amountuom) = 'ml'\n   AND ie.starttime >= i.intime\n   AND ie.starttime < i.intime + INTERVAL '24 hours'\n  GROUP BY i.stay_id\n),\noutput_24h AS (\n  SELECT i.stay_id, COALESCE(SUM(oe.value), 0) AS output_ml\n  FROM mimiciv_icu.icustays i\n  LEFT JOIN mimiciv_icu.outputevents oe\n    ON i.stay_id = oe.stay_id\n   AND LOWER(oe.valueuom) = 'ml'\n   AND oe.charttime >= i.intime\n   AND oe.charttime < i.intime + INTERVAL '24 hours'\n  GROUP BY i.stay_id\n)\nSELECT i.stay_id::text AS stay_id,\n       ROUND(in24.intake_ml::numeric, 2) AS intake_ml,\n       ROUND(out24.output_ml::numeric, 2) AS output_ml,\n       ROUND((in24.intake_ml - out24.output_ml)::numeric, 2) AS net_fluid_ml,\n       (p.dod IS NOT NULL AND p.dod::timestamp <= i.intime + INTERVAL '28 days') AS died_28d\nFROM mimiciv_icu.icustays i\nJOIN sepsis_hadms sh ON i.hadm_id = sh.hadm_id\nJOIN mimiciv_hosp.patients p ON i.subject_id = p.subject_id\nJOIN intake_24h in24 ON i.stay_id = in24.stay_id\nJOIN output_24h out24 ON i.stay_id = out24.stay_id\nORDER BY net_fluid_ml DESC, i.stay_id ASC\nLIMIT 12;",
+      "chart": {
+        "title": "First-24h Net Fluid Balance by Sepsis ICU Stay (mL)",
+        "xKey": "stay_id",
+        "yKey": "net_fluid_ml",
+        "unit": "mL"
+      },
+      "join_graph": {
+        "nodes": [
+          {
+            "id": "icustays",
+            "schema": "mimiciv_icu",
+            "table": "icustays",
+            "grain": "1 row / stay_id",
+            "role": "Anchor"
+          },
+          {
+            "id": "inputevents",
+            "schema": "mimiciv_icu",
+            "table": "inputevents",
+            "grain": "Pre-agg stay_id (ml)",
+            "role": "Measure"
+          },
+          {
+            "id": "outputevents",
+            "schema": "mimiciv_icu",
+            "table": "outputevents",
+            "grain": "Pre-agg stay_id (ml)",
+            "role": "Measure"
+          },
+          {
+            "id": "diagnoses_icd",
+            "schema": "mimiciv_hosp",
+            "table": "diagnoses_icd",
+            "grain": "DISTINCT hadm_id",
+            "role": "Cohort"
+          },
+          {
+            "id": "patients",
+            "schema": "mimiciv_hosp",
+            "table": "patients",
+            "grain": "1 row / subject_id",
+            "role": "Outcome"
+          }
+        ],
+        "edges": [
+          {
+            "from": "inputevents",
+            "to": "icustays",
+            "on": "stay_id",
+            "cardinality": "N:1",
+            "crossSchema": false
+          },
+          {
+            "from": "outputevents",
+            "to": "icustays",
+            "on": "stay_id",
+            "cardinality": "N:1",
+            "crossSchema": false
+          },
+          {
+            "from": "diagnoses_icd",
+            "to": "icustays",
+            "on": "hadm_id",
+            "cardinality": "N:1",
+            "crossSchema": false
+          },
+          {
+            "from": "icustays",
+            "to": "patients",
+            "on": "subject_id",
+            "cardinality": "N:1",
+            "crossSchema": false
+          }
+        ]
+      },
+      "definitions_used": [
+        {
+          "kind": "Term",
+          "name": "ICU Stay",
+          "table": "mimiciv_icu.icustays",
+          "grain": "1 row per stay_id (140 ICU stays across 100 patients)",
+          "certified": true,
+          "description": "Core ICU stay episode table (1 row per stay_id). Join key is stay_id (and hadm_id to admissions, subject_id to patients). Warning: 26 patients have >1 ICU stay and 9 admissions have >1 ICU stay. Always pre-aggregate child tables (chartevents, inputevents, outputevents, procedureevents) at stay_id grain before joining across multiple child tables."
+        },
+        {
+          "kind": "Term",
+          "name": "ICU Fluid & Medication Input",
+          "table": "mimiciv_icu.inputevents",
+          "grain": "many rows per stay_id (20,404 rows)",
+          "certified": true,
+          "description": "Continuous infusions, IV fluids, boluses, and vasopressors in the ICU. CRITICAL UNIT WARNINGS: (1) amountuom mixes 9 units ('ml', 'mg', 'dose', 'units', 'mcg', 'grams', 'mEq', 'mEq.', 'mmol') \u2014 ALWAYS filter LOWER(amountuom) = 'ml' before summing fluid intake! (2) Vasopressin (222315) rateuom is 'units/hour', whereas Norepinephrine (221906), Epinephrine (221289), Phenylephrine (221749), and Dopamine (221662) use 'mcg/kg/min'."
+        },
+        {
+          "kind": "Term",
+          "name": "ICU Fluid Output",
+          "table": "mimiciv_icu.outputevents",
+          "grain": "many rows per stay_id (9,362 rows)",
+          "certified": true,
+          "description": "ICU fluid outputs (urine output, drains, ultrafiltration). All demo rows are measured in 'ml' (valueuom = 'ml'). Pre-aggregate SUM(value) by stay_id before joining to inputevents to avoid M:N Cartesian row explosion."
+        },
+        {
+          "kind": "Term",
+          "name": "ICD Diagnosis Event",
+          "table": "mimiciv_hosp.diagnoses_icd",
+          "grain": "many rows per hadm_id (1 row per hadm_id + seq_num)",
+          "certified": true,
+          "description": "Coded ICD-9 and ICD-10 billing diagnoses per hospital admission. Always join to d_icd_diagnoses on BOTH (icd_code, icd_version). Do not join directly to icustays without aggregating by hadm_id or filtering DISTINCT hadm_id, or ICU metrics will fan out."
+        },
+        {
+          "kind": "SQL Attribute",
+          "name": "first_24h_net_fluid_balance_ml",
+          "table": "mimiciv_icu.icustays",
+          "grain": "stay_id / certified expression",
+          "certified": true,
+          "description": "Net fluid balance (mL) during the first 24 hours of each ICU stay: total fluid intake from inputevents (strictly filtering LOWER(amountuom) = 'ml' to exclude mg/mcg/units) minus total fluid output from outputevents (ml), pre-aggregated separately by stay_id to prevent Cartesian fan-out."
+        },
+        {
+          "kind": "SQL Attribute",
+          "name": "sepsis_icu_cohort_flag",
+          "table": "mimiciv_icu.icustays",
+          "grain": "stay_id / certified expression",
+          "certified": true,
+          "description": "Flags ICU stays with clinically documented Sepsis or Septic Shock (ICD diagnosis matching 'sepsis' or 'septic shock' via d_icd_diagnoses) alongside IV antibiotic administration ('08-Antibiotics (IV)') and microbiology cultures at stay_id grain."
+        }
+      ],
+      "columns": [
+        "stay_id",
+        "intake_ml",
+        "output_ml",
+        "net_fluid_ml",
+        "died_28d"
+      ],
+      "rows": [
+        {
+          "stay_id": "39061571",
+          "intake_ml": 10843.19,
+          "output_ml": 560.0,
+          "net_fluid_ml": 10283.19,
+          "died_28d": true
+        },
+        {
+          "stay_id": "34100191",
+          "intake_ml": 10982.35,
+          "output_ml": 1300.0,
+          "net_fluid_ml": 9682.35,
+          "died_28d": false
+        },
+        {
+          "stay_id": "34107647",
+          "intake_ml": 14208.06,
+          "output_ml": 4550.0,
+          "net_fluid_ml": 9658.06,
+          "died_28d": false
+        },
+        {
+          "stay_id": "32359580",
+          "intake_ml": 13230.07,
+          "output_ml": 4560.0,
+          "net_fluid_ml": 8670.07,
+          "died_28d": true
+        },
+        {
+          "stay_id": "35128235",
+          "intake_ml": 9583.17,
+          "output_ml": 2150.0,
+          "net_fluid_ml": 7433.17,
+          "died_28d": false
+        },
+        {
+          "stay_id": "37293400",
+          "intake_ml": 8755.21,
+          "output_ml": 1632.0,
+          "net_fluid_ml": 7123.21,
+          "died_28d": false
+        },
+        {
+          "stay_id": "33987268",
+          "intake_ml": 7497.5,
+          "output_ml": 1405.0,
+          "net_fluid_ml": 6092.5,
+          "died_28d": false
+        },
+        {
+          "stay_id": "30757476",
+          "intake_ml": 6691.31,
+          "output_ml": 1115.0,
+          "net_fluid_ml": 5576.31,
+          "died_28d": false
+        },
+        {
+          "stay_id": "35214014",
+          "intake_ml": 7081.4,
+          "output_ml": 1968.0,
+          "net_fluid_ml": 5113.4,
+          "died_28d": false
+        },
+        {
+          "stay_id": "38559363",
+          "intake_ml": 7294.83,
+          "output_ml": 2720.0,
+          "net_fluid_ml": 4574.83,
+          "died_28d": false
+        },
+        {
+          "stay_id": "32496174",
+          "intake_ml": 5765.7,
+          "output_ml": 1475.0,
+          "net_fluid_ml": 4290.7,
+          "died_28d": false
+        },
+        {
+          "stay_id": "33683112",
+          "intake_ml": 4417.25,
+          "output_ml": 725.0,
+          "net_fluid_ml": 3692.25,
+          "died_28d": false
+        }
+      ],
+      "row_count": 12,
+      "ontology_sha256": "7b05a41707c1cbf2f0090fa2c31cf78d8343be9c7f2d92023948b31cca9262d6"
+    },
+    {
+      "id": "vasopressor-nee",
+      "title": "Normalized Vasopressor Dose (NEE)",
+      "category": "unit_normalization",
+      "question": "Compare average Norepinephrine-Equivalent (NEE) dose in mcg/kg/min and distinct ICU stays across all 5 vasopressors.",
+      "silent_trap_avoided": "Vasopressin (itemid 222315) is stored in 'units/hour', unlike catecholamines in 'mcg/kg/min'. Applies certified (rate / 60.0) * 2.5 NEE conversion.",
+      "sql_code": "SELECT di.label AS vasopressor,\n       MAX(ie.rateuom) AS raw_rate_unit,\n       COUNT(DISTINCT ie.stay_id) AS distinct_stays,\n       ROUND(AVG(\n           CASE\n               WHEN ie.itemid IN (221906, 221289) THEN ie.rate\n               WHEN ie.itemid = 221749 THEN ie.rate * 0.1\n               WHEN ie.itemid = 221662 THEN ie.rate * 0.01\n               WHEN ie.itemid = 222315 THEN (ie.rate / 60.0) * 2.5\n           END\n       )::numeric, 4) AS avg_nee_mcg_kg_min\nFROM mimiciv_icu.inputevents ie\nJOIN mimiciv_icu.d_items di ON ie.itemid = di.itemid\nWHERE ie.itemid IN (221906, 221289, 221749, 221662, 222315)\n  AND ie.rate IS NOT NULL\nGROUP BY di.label\nORDER BY avg_nee_mcg_kg_min DESC, di.label ASC;",
+      "chart": {
+        "title": "Mean NEE Vasopressor Dose (mcg/kg/min)",
+        "xKey": "vasopressor",
+        "yKey": "avg_nee_mcg_kg_min",
+        "unit": "mcg/kg/min"
+      },
+      "join_graph": {
+        "nodes": [
+          {
+            "id": "inputevents",
+            "schema": "mimiciv_icu",
+            "table": "inputevents",
+            "grain": "many / stay_id",
+            "role": "Measure"
+          },
+          {
+            "id": "d_items",
+            "schema": "mimiciv_icu",
+            "table": "d_items",
+            "grain": "1 row / itemid",
+            "role": "Dictionary"
+          }
+        ],
+        "edges": [
+          {
+            "from": "inputevents",
+            "to": "d_items",
+            "on": "itemid",
+            "cardinality": "N:1",
+            "crossSchema": false
+          }
+        ]
+      },
+      "definitions_used": [
+        {
+          "kind": "Term",
+          "name": "ICU Fluid & Medication Input",
+          "table": "mimiciv_icu.inputevents",
+          "grain": "many rows per stay_id (20,404 rows)",
+          "certified": true,
+          "description": "Continuous infusions, IV fluids, boluses, and vasopressors in the ICU. CRITICAL UNIT WARNINGS: (1) amountuom mixes 9 units ('ml', 'mg', 'dose', 'units', 'mcg', 'grams', 'mEq', 'mEq.', 'mmol') \u2014 ALWAYS filter LOWER(amountuom) = 'ml' before summing fluid intake! (2) Vasopressin (222315) rateuom is 'units/hour', whereas Norepinephrine (221906), Epinephrine (221289), Phenylephrine (221749), and Dopamine (221662) use 'mcg/kg/min'."
+        },
+        {
+          "kind": "Term",
+          "name": "ICU Item Dictionary",
+          "table": "mimiciv_icu.d_items",
+          "grain": "1 row per itemid",
+          "certified": true,
+          "description": "Master dictionary for all mimiciv_icu event tables (chartevents, inputevents, outputevents, procedureevents, datetimeevents, ingredientevents). Do NOT use d_items for hosp.labevents (which uses mimiciv_hosp.d_labitems)."
+        },
+        {
+          "kind": "SQL Attribute",
+          "name": "normalized_vasopressor_nee_mcg_kg_min",
+          "table": "mimiciv_icu.inputevents",
+          "grain": "stay_id / certified expression",
+          "certified": true,
+          "description": "Norepinephrine-Equivalent (NEE) vasopressor dose rate in mcg/kg/min per ICU infusion event. Converts Norepinephrine (221906 x1.0), Epinephrine (221289 x1.0), Phenylephrine (221749 x0.1), Dopamine (221662 x0.01), and Vasopressin (222315 recorded in units/hour -> (rate / 60.0) * 2.5 to match mcg/kg/min NEE equivalence)."
+        }
+      ],
+      "columns": [
+        "vasopressor",
+        "raw_rate_unit",
+        "distinct_stays",
+        "avg_nee_mcg_kg_min"
+      ],
+      "rows": [
+        {
+          "vasopressor": "Norepinephrine",
+          "raw_rate_unit": "mcg/kg/min",
+          "distinct_stays": 33,
+          "avg_nee_mcg_kg_min": 0.1891
+        },
+        {
+          "vasopressor": "Phenylephrine",
+          "raw_rate_unit": "mcg/kg/min",
+          "distinct_stays": 33,
+          "avg_nee_mcg_kg_min": 0.1413
+        },
+        {
+          "vasopressor": "Vasopressin",
+          "raw_rate_unit": "units/hour",
+          "distinct_stays": 9,
+          "avg_nee_mcg_kg_min": 0.0938
+        },
+        {
+          "vasopressor": "Epinephrine",
+          "raw_rate_unit": "mcg/kg/min",
+          "distinct_stays": 4,
+          "avg_nee_mcg_kg_min": 0.0458
+        },
+        {
+          "vasopressor": "Dopamine",
+          "raw_rate_unit": "mcg/kg/min",
+          "distinct_stays": 5,
+          "avg_nee_mcg_kg_min": 0.0341
+        }
+      ],
+      "row_count": 5,
+      "ontology_sha256": "7b05a41707c1cbf2f0090fa2c31cf78d8343be9c7f2d92023948b31cca9262d6"
+    },
+    {
+      "id": "kdigo-aki-los",
+      "title": "KDIGO Creatinine AKI vs ICU Length of Stay",
+      "category": "clinical_logic",
+      "question": "Compare stay count and mean ICU length of stay (days) between ICU stays meeting KDIGO creatinine AKI Stage >= 1 and non-AKI stays.",
+      "silent_trap_avoided": "Joins labevents on subject_id + [intime - 7d, outtime] instead of hadm_id so pre-admission outpatient baseline creatinine values are captured accurately.",
+      "sql_code": "WITH cr_win AS (\n  SELECT i.stay_id, i.los, le.valuenum,\n         MIN(le.valuenum) OVER (\n             PARTITION BY i.stay_id ORDER BY le.charttime\n             RANGE BETWEEN INTERVAL '7 days' PRECEDING AND CURRENT ROW\n         ) AS base_7d,\n         MIN(le.valuenum) OVER (\n             PARTITION BY i.stay_id ORDER BY le.charttime\n             RANGE BETWEEN INTERVAL '48 hours' PRECEDING AND CURRENT ROW\n         ) AS min_48h\n  FROM mimiciv_icu.icustays i\n  JOIN mimiciv_hosp.labevents le\n    ON i.subject_id = le.subject_id\n   AND le.itemid = 50912\n   AND le.valuenum IS NOT NULL\n   AND le.charttime >= i.intime - INTERVAL '7 days'\n   AND le.charttime <= COALESCE(i.outtime, i.intime + INTERVAL '30 days')\n),\nflags AS (\n  SELECT stay_id,\n         MAX(los) AS los,\n         BOOL_OR((valuenum - min_48h) >= 0.3 OR valuenum >= 1.5 * base_7d) AS aki_flag\n  FROM cr_win\n  GROUP BY stay_id\n)\nSELECT CASE WHEN aki_flag THEN 'KDIGO AKI Stage >= 1' ELSE 'No KDIGO AKI' END AS aki_status,\n       COUNT(*) AS stay_count,\n       ROUND(AVG(los)::numeric, 2) AS avg_los_days\nFROM flags\nGROUP BY aki_flag\nORDER BY aki_flag DESC;",
+      "chart": {
+        "title": "Mean ICU Length of Stay by KDIGO Creatinine AKI Status (Days)",
+        "xKey": "aki_status",
+        "yKey": "avg_los_days",
+        "unit": "days"
+      },
+      "join_graph": {
+        "nodes": [
+          {
+            "id": "icustays",
+            "schema": "mimiciv_icu",
+            "table": "icustays",
+            "grain": "1 row / stay_id",
+            "role": "Anchor"
+          },
+          {
+            "id": "labevents",
+            "schema": "mimiciv_hosp",
+            "table": "labevents",
+            "grain": "subject_id + 7d window",
+            "role": "Measure"
+          },
+          {
+            "id": "d_labitems",
+            "schema": "mimiciv_hosp",
+            "table": "d_labitems",
+            "grain": "itemid 50912",
+            "role": "Dictionary"
+          }
+        ],
+        "edges": [
+          {
+            "from": "labevents",
+            "to": "icustays",
+            "on": "subject_id + charttime",
+            "cardinality": "N:1",
+            "crossSchema": false
+          },
+          {
+            "from": "labevents",
+            "to": "d_labitems",
+            "on": "itemid",
+            "cardinality": "N:1",
+            "crossSchema": false
+          }
+        ]
+      },
+      "definitions_used": [
+        {
+          "kind": "Term",
+          "name": "ICU Stay",
+          "table": "mimiciv_icu.icustays",
+          "grain": "1 row per stay_id (140 ICU stays across 100 patients)",
+          "certified": true,
+          "description": "Core ICU stay episode table (1 row per stay_id). Join key is stay_id (and hadm_id to admissions, subject_id to patients). Warning: 26 patients have >1 ICU stay and 9 admissions have >1 ICU stay. Always pre-aggregate child tables (chartevents, inputevents, outputevents, procedureevents) at stay_id grain before joining across multiple child tables."
+        },
+        {
+          "kind": "Term",
+          "name": "Laboratory Event",
+          "table": "mimiciv_hosp.labevents",
+          "grain": "many rows per subject_id / hadm_id (high-volume event table)",
+          "certified": true,
+          "description": "Hospital and outpatient laboratory measurements (107,727 rows). Join itemid to d_labitems (NOT d_items!). Warning: hadm_id can be NULL for outpatient/pre-admission labs, so time-windowed ICU joins (e.g., 7-day KDIGO baseline creatinine) must join on subject_id plus charttime bounds. Multiple itemids can share a label across fluids (e.g., Blood vs Urine Glucose), so always check d_labitems.fluid = 'Blood' when querying serum/blood labs."
+        },
+        {
+          "kind": "Term",
+          "name": "Lab Item Dictionary",
+          "table": "mimiciv_hosp.d_labitems",
+          "grain": "1 row per itemid",
+          "certified": true,
+          "description": "Lookup dictionary for labevents. Always filter fluid = 'Blood' when distinguishing blood labs (e.g., Blood Glucose 50931/50809) from Urine Glucose (51478)."
+        },
+        {
+          "kind": "SQL Attribute",
+          "name": "kdigo_creatinine_aki_flag",
+          "table": "mimiciv_icu.icustays",
+          "grain": "stay_id / certified expression",
+          "certified": true,
+          "description": "Identifies ICU stays meeting KDIGO Stage >= 1 Acute Kidney Injury by serum creatinine (labevents.itemid = 50912): either >= 0.3 mg/dL rise within a 48-hour rolling window or >= 1.5x rise over the 7-day rolling baseline creatinine (joining on subject_id so pre-admission baseline labs are included)."
+        }
+      ],
+      "columns": [
+        "aki_status",
+        "stay_count",
+        "avg_los_days"
+      ],
+      "rows": [
+        {
+          "aki_status": "KDIGO AKI Stage >= 1",
+          "stay_count": 48,
+          "avg_los_days": 5.83
+        },
+        {
+          "aki_status": "No KDIGO AKI",
+          "stay_count": 92,
+          "avg_los_days": 2.56
+        }
+      ],
+      "row_count": 2,
+      "ontology_sha256": "7b05a41707c1cbf2f0090fa2c31cf78d8343be9c7f2d92023948b31cca9262d6"
+    },
+    {
+      "id": "fhir-ed-shock-index",
+      "title": "Cross-Schema ED Triage Shock Index (FHIR -> ICU)",
+      "category": "cross_schema_fhir",
+      "question": "List the top 12 ICU stays by ED triage Shock Index (LOINC Heart Rate 8867-4 / Systolic BP 8480-6) bridging FHIR R4 ED vitals to ICU stays.",
+      "silent_trap_avoided": "Explodes Blood Pressure FHIR panels (85354-9) cleanly, filters non-positive values, and links fhir_observation_vitals_ed -> fhir_encounter_ed -> fhir_encounter -> icustays without double-counting ED visits.",
+      "sql_code": "WITH ed_hr AS (\n  SELECT encounter_fhir_id, AVG(value_num) AS mean_hr\n  FROM fhir_r4.fhir_observation_vitals_ed\n  WHERE loinc_code = '8867-4' AND value_num > 0\n  GROUP BY encounter_fhir_id\n),\ned_sbp AS (\n  SELECT encounter_fhir_id, AVG(value_num) AS mean_sbp\n  FROM fhir_r4.fhir_observation_vitals_ed\n  WHERE loinc_code = '8480-6' AND value_num > 0\n  GROUP BY encounter_fhir_id\n)\nSELECT i.stay_id::text AS stay_id,\n       i.first_careunit,\n       ROUND(hr.mean_hr::numeric, 1) AS ed_mean_hr,\n       ROUND(sbp.mean_sbp::numeric, 1) AS ed_mean_sbp,\n       ROUND((hr.mean_hr / sbp.mean_sbp)::numeric, 2) AS ed_shock_index\nFROM mimiciv_icu.icustays i\nJOIN fhir_r4.fhir_encounter fe ON i.hadm_id = fe.mimic_hadm_id\nJOIN fhir_r4.fhir_encounter_ed fed ON fed.part_of_encounter_fhir_id = fe.fhir_id\nJOIN ed_hr hr ON hr.encounter_fhir_id = fed.fhir_id\nJOIN ed_sbp sbp ON sbp.encounter_fhir_id = fed.fhir_id\nORDER BY ed_shock_index DESC, i.stay_id ASC\nLIMIT 12;",
+      "chart": {
+        "title": "Top 12 ICU Stays by FHIR R4 ED Triage Shock Index",
+        "xKey": "stay_id",
+        "yKey": "ed_shock_index",
+        "unit": "HR/SBP"
+      },
+      "join_graph": {
+        "nodes": [
+          {
+            "id": "fhir_vitals",
+            "schema": "fhir_r4",
+            "table": "fhir_observation_vitals_ed",
+            "grain": "LOINC 8867-4 & 8480-6",
+            "role": "FHIR Source"
+          },
+          {
+            "id": "fhir_ed",
+            "schema": "fhir_r4",
+            "table": "fhir_encounter_ed",
+            "grain": "1 row / ED visit",
+            "role": "Bridge"
+          },
+          {
+            "id": "fhir_enc",
+            "schema": "fhir_r4",
+            "table": "fhir_encounter",
+            "grain": "1 row / hadm_id",
+            "role": "Cross-Schema Bridge"
+          },
+          {
+            "id": "icustays",
+            "schema": "mimiciv_icu",
+            "table": "icustays",
+            "grain": "1 row / stay_id",
+            "role": "Target"
+          }
+        ],
+        "edges": [
+          {
+            "from": "fhir_vitals",
+            "to": "fhir_ed",
+            "on": "encounter_fhir_id",
+            "cardinality": "N:1",
+            "crossSchema": false
+          },
+          {
+            "from": "fhir_ed",
+            "to": "fhir_enc",
+            "on": "part_of_encounter_fhir_id",
+            "cardinality": "N:1",
+            "crossSchema": false
+          },
+          {
+            "from": "fhir_enc",
+            "to": "icustays",
+            "on": "mimic_hadm_id = hadm_id",
+            "cardinality": "1:N",
+            "crossSchema": true
+          }
+        ]
+      },
+      "definitions_used": [
+        {
+          "kind": "Term",
+          "name": "FHIR ED Vital Signs Observation",
+          "table": "fhir_r4.fhir_observation_vitals_ed",
+          "grain": "1 row per obs_row_id (7,560 flattened LOINC observations)",
+          "certified": true,
+          "description": "Flattened FHIR R4 ED vital signs (MimicObservationVitalSignsED) with Blood Pressure panels (85354-9) exploded into LOINC 8480-6 (Systolic BP, mm[Hg]) and 8462-4 (Diastolic BP, mm[Hg]), alongside 8867-4 (Heart rate), 9279-1 (Respiratory rate), 2708-6 (SpO2 %), and 8310-5 (Body temperature F). Warning: some rows have NULL unit or non-positive values; filter value_num IS NOT NULL AND value_num > 0 when computing ratios like Shock Index."
+        },
+        {
+          "kind": "Term",
+          "name": "FHIR Emergency Department Encounter",
+          "table": "fhir_r4.fhir_encounter_ed",
+          "grain": "1 row per fhir_id (222 ED visits)",
+          "certified": true,
+          "description": "Flattened FHIR R4 ED visit resource (MimicEncounterED) with arrival admit_source ('AMBULANCE', 'WALK IN', 'OTHER', 'UNKNOWN') and discharge_disposition ('ADMITTED', 'HOME', etc.). Join part_of_encounter_fhir_id = fhir_encounter.fhir_id to link ED visits to inpatient admissions and ICU stays."
+        },
+        {
+          "kind": "Term",
+          "name": "FHIR Hospital Encounter",
+          "table": "fhir_r4.fhir_encounter",
+          "grain": "1 row per fhir_id (275 rows, 1:1 with mimiciv_hosp.admissions via mimic_hadm_id)",
+          "certified": true,
+          "description": "Flattened FHIR R4 hospital Encounter bridged to mimiciv_hosp.admissions via mimic_hadm_id and parent of both fhir_encounter_ed and fhir_encounter_icu via part_of_encounter_fhir_id."
+        },
+        {
+          "kind": "Term",
+          "name": "ICU Stay",
+          "table": "mimiciv_icu.icustays",
+          "grain": "1 row per stay_id (140 ICU stays across 100 patients)",
+          "certified": true,
+          "description": "Core ICU stay episode table (1 row per stay_id). Join key is stay_id (and hadm_id to admissions, subject_id to patients). Warning: 26 patients have >1 ICU stay and 9 admissions have >1 ICU stay. Always pre-aggregate child tables (chartevents, inputevents, outputevents, procedureevents) at stay_id grain before joining across multiple child tables."
+        },
+        {
+          "kind": "SQL Attribute",
+          "name": "ed_to_icu_triage_shock_index",
+          "table": "fhir_r4.fhir_observation_vitals_ed",
+          "grain": "stay_id / certified expression",
+          "certified": true,
+          "description": "Cross-schema ED-to-ICU Shock Index computed from FHIR R4 ED triage vital signs (mean Heart Rate LOINC '8867-4' divided by mean Systolic BP LOINC '8480-6', filtering value_num > 0) reconciled via fhir_encounter_ed -> fhir_encounter -> mimiciv_icu.icustays."
+        }
+      ],
+      "columns": [
+        "stay_id",
+        "first_careunit",
+        "ed_mean_hr",
+        "ed_mean_sbp",
+        "ed_shock_index"
+      ],
+      "rows": [
+        {
+          "stay_id": "37267577",
+          "first_careunit": "Cardiac Vascular Intensive Care Unit (CVICU)",
+          "ed_mean_hr": 122.2,
+          "ed_mean_sbp": 95.0,
+          "ed_shock_index": 1.29
+        },
+        {
+          "stay_id": "35146796",
+          "first_careunit": "Coronary Care Unit (CCU)",
+          "ed_mean_hr": 116.8,
+          "ed_mean_sbp": 94.3,
+          "ed_shock_index": 1.24
+        },
+        {
+          "stay_id": "36059427",
+          "first_careunit": "Coronary Care Unit (CCU)",
+          "ed_mean_hr": 116.8,
+          "ed_mean_sbp": 94.3,
+          "ed_shock_index": 1.24
+        },
+        {
+          "stay_id": "30955999",
+          "first_careunit": "Coronary Care Unit (CCU)",
+          "ed_mean_hr": 110.2,
+          "ed_mean_sbp": 89.4,
+          "ed_shock_index": 1.23
+        },
+        {
+          "stay_id": "35024147",
+          "first_careunit": "Medical/Surgical Intensive Care Unit (MICU/SICU)",
+          "ed_mean_hr": 114.0,
+          "ed_mean_sbp": 95.0,
+          "ed_shock_index": 1.2
+        },
+        {
+          "stay_id": "30849778",
+          "first_careunit": "Medical/Surgical Intensive Care Unit (MICU/SICU)",
+          "ed_mean_hr": 123.0,
+          "ed_mean_sbp": 113.2,
+          "ed_shock_index": 1.09
+        },
+        {
+          "stay_id": "39553978",
+          "first_careunit": "Medical Intensive Care Unit (MICU)",
+          "ed_mean_hr": 84.9,
+          "ed_mean_sbp": 78.4,
+          "ed_shock_index": 1.08
+        },
+        {
+          "stay_id": "33987268",
+          "first_careunit": "Medical Intensive Care Unit (MICU)",
+          "ed_mean_hr": 120.6,
+          "ed_mean_sbp": 113.6,
+          "ed_shock_index": 1.06
+        },
+        {
+          "stay_id": "38875437",
+          "first_careunit": "Medical Intensive Care Unit (MICU)",
+          "ed_mean_hr": 120.6,
+          "ed_mean_sbp": 113.6,
+          "ed_shock_index": 1.06
+        },
+        {
+          "stay_id": "33281088",
+          "first_careunit": "Medical/Surgical Intensive Care Unit (MICU/SICU)",
+          "ed_mean_hr": 79.9,
+          "ed_mean_sbp": 77.6,
+          "ed_shock_index": 1.03
+        },
+        {
+          "stay_id": "34807493",
+          "first_careunit": "Medical Intensive Care Unit (MICU)",
+          "ed_mean_hr": 96.7,
+          "ed_mean_sbp": 96.0,
+          "ed_shock_index": 1.01
+        },
+        {
+          "stay_id": "39553978",
+          "first_careunit": "Medical Intensive Care Unit (MICU)",
+          "ed_mean_hr": 85.0,
+          "ed_mean_sbp": 85.2,
+          "ed_shock_index": 1.0
+        }
+      ],
+      "row_count": 12,
+      "ontology_sha256": "7b05a41707c1cbf2f0090fa2c31cf78d8343be9c7f2d92023948b31cca9262d6"
+    },
+    {
+      "id": "mortality-fanout-audit",
+      "title": "Patient vs Stay 28-Day Mortality & Care-Unit Audit",
+      "category": "grain_fanout",
+      "question": "Report ICU stay count, unique patients, and mean LOS by first_careunit without multi-stay admission duplication.",
+      "silent_trap_avoided": "Separates COUNT(*) stay_count (140 total stays) from COUNT(DISTINCT subject_id) because 26 patients have multiple ICU stays; prevents 24 stay-level vs 14 patient-level 28-day mortality double counting.",
+      "sql_code": "SELECT first_careunit,\n       COUNT(*) AS stay_count,\n       COUNT(DISTINCT subject_id) AS distinct_patient_count,\n       ROUND(AVG(los)::numeric, 2) AS mean_stay_los_days\nFROM mimiciv_icu.icustays\nGROUP BY first_careunit\nORDER BY stay_count DESC, first_careunit ASC;",
+      "chart": {
+        "title": "ICU Stays vs Distinct Patients by Initial Care Unit",
+        "xKey": "first_careunit",
+        "yKey": "stay_count",
+        "unit": "stays"
+      },
+      "join_graph": {
+        "nodes": [
+          {
+            "id": "icustays",
+            "schema": "mimiciv_icu",
+            "table": "icustays",
+            "grain": "1 row / stay_id",
+            "role": "Anchor"
+          },
+          {
+            "id": "patients",
+            "schema": "mimiciv_hosp",
+            "table": "patients",
+            "grain": "1 row / subject_id",
+            "role": "Entity Grain"
+          }
+        ],
+        "edges": [
+          {
+            "from": "icustays",
+            "to": "patients",
+            "on": "subject_id",
+            "cardinality": "N:1",
+            "crossSchema": false
+          }
+        ]
+      },
+      "definitions_used": [
+        {
+          "kind": "Term",
+          "name": "ICU Stay",
+          "table": "mimiciv_icu.icustays",
+          "grain": "1 row per stay_id (140 ICU stays across 100 patients)",
+          "certified": true,
+          "description": "Core ICU stay episode table (1 row per stay_id). Join key is stay_id (and hadm_id to admissions, subject_id to patients). Warning: 26 patients have >1 ICU stay and 9 admissions have >1 ICU stay. Always pre-aggregate child tables (chartevents, inputevents, outputevents, procedureevents) at stay_id grain before joining across multiple child tables."
+        },
+        {
+          "kind": "Term",
+          "name": "Patient",
+          "table": "mimiciv_hosp.patients",
+          "grain": "1 row per subject_id",
+          "certified": true,
+          "description": "De-identified patient master table. Join key is subject_id. Warning: joining directly to admissions or icustays fans out 1-to-many (48 patients have multiple admissions; 26 have multiple ICU stays). Patient-level mortality must anchor on first ICU stay or distinct subject_id."
+        },
+        {
+          "kind": "SQL Attribute",
+          "name": "patient_first_stay_28d_mortality",
+          "table": "mimiciv_hosp.patients",
+          "grain": "stay_id / certified expression",
+          "certified": true,
+          "description": "Patient-level 28-day mortality anchored strictly to each patient's index (first) ICU admission intime (DISTINCT ON subject_id ORDER BY intime ASC). Prevents double-counting patients with multiple ICU stays (14 patient-level deaths vs 24 stay-level events)."
+        },
+        {
+          "kind": "SQL Attribute",
+          "name": "icu_30d_readmission_flag",
+          "table": "mimiciv_icu.icustays",
+          "grain": "stay_id / certified expression",
+          "certified": true,
+          "description": "Identifies ICU stays that represent a readmission within 30 days of a prior ICU discharge for the same subject_id using LAG(outtime) OVER (PARTITION BY subject_id ORDER BY intime)."
+        }
+      ],
+      "columns": [
+        "first_careunit",
+        "stay_count",
+        "distinct_patient_count",
+        "mean_stay_los_days"
+      ],
+      "rows": [
+        {
+          "first_careunit": "Medical Intensive Care Unit (MICU)",
+          "stay_count": 29,
+          "distinct_patient_count": 23,
+          "mean_stay_los_days": 4.02
+        },
+        {
+          "first_careunit": "Surgical Intensive Care Unit (SICU)",
+          "stay_count": 29,
+          "distinct_patient_count": 26,
+          "mean_stay_los_days": 2.83
+        },
+        {
+          "first_careunit": "Cardiac Vascular Intensive Care Unit (CVICU)",
+          "stay_count": 25,
+          "distinct_patient_count": 25,
+          "mean_stay_los_days": 2.22
+        },
+        {
+          "first_careunit": "Medical/Surgical Intensive Care Unit (MICU/SICU)",
+          "stay_count": 23,
+          "distinct_patient_count": 16,
+          "mean_stay_los_days": 4.25
+        },
+        {
+          "first_careunit": "Trauma SICU (TSICU)",
+          "stay_count": 16,
+          "distinct_patient_count": 14,
+          "mean_stay_los_days": 4.07
+        },
+        {
+          "first_careunit": "Coronary Care Unit (CCU)",
+          "stay_count": 13,
+          "distinct_patient_count": 12,
+          "mean_stay_los_days": 5.43
+        },
+        {
+          "first_careunit": "Neuro Surgical Intensive Care Unit (Neuro SICU)",
+          "stay_count": 3,
+          "distinct_patient_count": 3,
+          "mean_stay_los_days": 6.33
+        },
+        {
+          "first_careunit": "Neuro Intermediate",
+          "stay_count": 1,
+          "distinct_patient_count": 1,
+          "mean_stay_los_days": 0.87
+        },
+        {
+          "first_careunit": "Neuro Stepdown",
+          "stay_count": 1,
+          "distinct_patient_count": 1,
+          "mean_stay_los_days": 7.7
+        }
+      ],
+      "row_count": 9,
+      "ontology_sha256": "7b05a41707c1cbf2f0090fa2c31cf78d8343be9c7f2d92023948b31cca9262d6"
+    },
+    {
+      "id": "invasive-vent-duration",
+      "title": "Invasive Mechanical Ventilation Duration",
+      "category": "cryptic_lookup",
+      "question": "List the top 12 ICU stays by total Invasive Ventilation duration (hours) from procedureevents.",
+      "silent_trap_avoided": "Resolves 'Invasive Ventilation' via d_items (itemid 225792, 60 stays) instead of Non-invasive Ventilation (225794) or Intubation point events (224385).",
+      "sql_code": "SELECT pe.stay_id::text AS stay_id,\n       ROUND(SUM(EXTRACT(EPOCH FROM (pe.endtime - pe.starttime)) / 3600.0)::numeric, 2)\n           AS invasive_vent_hours\nFROM mimiciv_icu.procedureevents pe\nJOIN mimiciv_icu.d_items di ON pe.itemid = di.itemid\nWHERE di.label = 'Invasive Ventilation'\n  AND pe.stay_id IS NOT NULL\n  AND pe.endtime > pe.starttime\nGROUP BY pe.stay_id\nORDER BY invasive_vent_hours DESC, pe.stay_id ASC\nLIMIT 12;",
+      "chart": {
+        "title": "Top 12 ICU Stays by Invasive Ventilation Duration (Hours)",
+        "xKey": "stay_id",
+        "yKey": "invasive_vent_hours",
+        "unit": "hours"
+      },
+      "join_graph": {
+        "nodes": [
+          {
+            "id": "procedureevents",
+            "schema": "mimiciv_icu",
+            "table": "procedureevents",
+            "grain": "timed intervals / stay_id",
+            "role": "Measure"
+          },
+          {
+            "id": "d_items",
+            "schema": "mimiciv_icu",
+            "table": "d_items",
+            "grain": "itemid 225792",
+            "role": "Dictionary"
+          }
+        ],
+        "edges": [
+          {
+            "from": "procedureevents",
+            "to": "d_items",
+            "on": "itemid",
+            "cardinality": "N:1",
+            "crossSchema": false
+          }
+        ]
+      },
+      "definitions_used": [
+        {
+          "kind": "Term",
+          "name": "ICU Procedure Event",
+          "table": "mimiciv_icu.procedureevents",
+          "grain": "many rows per stay_id (1,468 rows)",
+          "certified": true,
+          "description": "Start/end timed ICU procedures such as Invasive Ventilation (itemid 225792, 60 stays), Intubation (224385, 15 stays), and Non-invasive Ventilation (225794, 8 stays). Join itemid to mimiciv_icu.d_items(itemid). Duration in hours is EXTRACT(EPOCH FROM (endtime - starttime))/3600.0."
+        },
+        {
+          "kind": "Term",
+          "name": "ICU Item Dictionary",
+          "table": "mimiciv_icu.d_items",
+          "grain": "1 row per itemid",
+          "certified": true,
+          "description": "Master dictionary for all mimiciv_icu event tables (chartevents, inputevents, outputevents, procedureevents, datetimeevents, ingredientevents). Do NOT use d_items for hosp.labevents (which uses mimiciv_hosp.d_labitems)."
+        },
+        {
+          "kind": "SQL Attribute",
+          "name": "invasive_ventilation_duration_hours",
+          "table": "mimiciv_icu.procedureevents",
+          "grain": "stay_id / certified expression",
+          "certified": true,
+          "description": "Total invasive mechanical ventilation duration in hours per ICU stay from procedureevents (itemid = 225792 'Invasive Ventilation', summing endtime - starttime)."
+        }
+      ],
+      "columns": [
+        "stay_id",
+        "invasive_vent_hours"
+      ],
+      "rows": [
+        {
+          "stay_id": "32359580",
+          "invasive_vent_hours": 484.18
+        },
+        {
+          "stay_id": "38197705",
+          "invasive_vent_hours": 348.0
+        },
+        {
+          "stay_id": "31316840",
+          "invasive_vent_hours": 317.43
+        },
+        {
+          "stay_id": "32391858",
+          "invasive_vent_hours": 238.92
+        },
+        {
+          "stay_id": "34531557",
+          "invasive_vent_hours": 235.22
+        },
+        {
+          "stay_id": "30932571",
+          "invasive_vent_hours": 217.98
+        },
+        {
+          "stay_id": "35479615",
+          "invasive_vent_hours": 210.67
+        },
+        {
+          "stay_id": "39880770",
+          "invasive_vent_hours": 193.25
+        },
+        {
+          "stay_id": "30757476",
+          "invasive_vent_hours": 189.67
+        },
+        {
+          "stay_id": "37293400",
+          "invasive_vent_hours": 163.53
+        },
+        {
+          "stay_id": "39711498",
+          "invasive_vent_hours": 160.35
+        },
+        {
+          "stay_id": "34578020",
+          "invasive_vent_hours": 131.92
+        }
+      ],
+      "row_count": 12,
+      "ontology_sha256": "7b05a41707c1cbf2f0090fa2c31cf78d8343be9c7f2d92023948b31cca9262d6"
+    }
+  ]
+}

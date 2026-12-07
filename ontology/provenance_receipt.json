@@ -1,0 +1,11 @@
+{
+  "mode": "live_auto_ontology_export",
+  "pack_name": "ChartSpec Clinical ICU Ontology Pack",
+  "version": "1.0.0",
+  "terms_count": 22,
+  "sql_attributes_count": 10,
+  "artifacts": {
+    "ontology/exports/clinical-ontology.native.yaml": "5d39e4be680f0d6b474ae51b7e2bb9aa44a447e7f64616a86784237a24bdf9bc",
+    "ontology/exports/clinical-ontology.ossie.zip": "76654b13b4f05da80ad35b8984471010b0182d861805498eb38e1604875311ef"
+  }
+}

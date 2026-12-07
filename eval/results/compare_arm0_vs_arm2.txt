@@ -1,0 +1,19 @@
+schema-only: 75 tasks   auto-ontology: 75 tasks   common: 75
+  schema-only: broken-run failures 0.0% (none)
+  auto-ontology: broken-run failures 0.0% (none)
+
+                       schema-only       auto-ontology     delta
+ALL                  61/75 (81.3%)       69/75 (92.0%)   +10.7%
+hard                 16/25 (64.0%)       20/25 (80.0%)   +16.0%
+moderate             27/30 (90.0%)       29/30 (96.7%)    +6.7%
+simple               18/20 (90.0%)      20/20 (100.0%)   +10.0%
+
+fixed by ontology: 8   broken by ontology: 0
+  FIXED mimic_icu_clinical-19simple      What is the total urine and fluid output volume (mL) rec
+  FIXED mimic_icu_clinical-27hard        Find the 5 ICU stays with the lowest first-24h weight-no
+  FIXED mimic_icu_clinical-28hard        Compare in-hospital mortality percentage between ICU sta
+  FIXED mimic_icu_clinical-42hard        Across all 140 ICU stays, compute mean total stay fluid 
+  FIXED mimic_icu_clinical-46simple      Compute the mean first-24h net fluid balance (mL intake 
+  FIXED mimic_icu_clinical-55moderate    Compare mean ICU length of stay (days) between ICU stays
+  FIXED mimic_icu_clinical-57hard        How many ICU stays both met KDIGO creatinine AKI Stage >
+  FIXED mimic_icu_clinical-8moderate    List the top 5 most frequently isolated organisms (org_n

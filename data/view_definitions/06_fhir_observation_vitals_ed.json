@@ -1,0 +1,39 @@
+{
+  "name": "fhir_observation_vitals_ed",
+  "schema": "fhir_r4",
+  "resource": "Observation",
+  "description": "FHIR R4 ED vital signs flattened with blood pressure panels (85354-9) exploded into systolic (8480-6) and diastolic (8462-4) rows.",
+  "source_files": ["fhir/MimicObservationVitalSignsED.ndjson.gz"],
+  "explode_path": "component",
+  "explode_fallback_root": true,
+  "primary_key": ["obs_row_id"],
+  "foreign_keys": [
+    {
+      "name": "fhir_vitals_ed_patient_fk",
+      "columns": ["patient_fhir_id"],
+      "references": "fhir_r4.fhir_patient(fhir_id)"
+    },
+    {
+      "name": "fhir_vitals_ed_enc_fk",
+      "columns": ["encounter_fhir_id"],
+      "references": "fhir_r4.fhir_encounter_ed(fhir_id)"
+    }
+  ],
+  "indexes": [
+    {"name": "fhir_vitals_ed_patient_idx", "columns": ["patient_fhir_id"]},
+    {"name": "fhir_vitals_ed_enc_idx", "columns": ["encounter_fhir_id"]},
+    {"name": "fhir_vitals_ed_loinc_idx", "columns": ["loinc_code"]}
+  ],
+  "columns": [
+    {"name": "obs_row_id", "sql_type": "TEXT", "nullable": false, "transform": "row_index", "description": "Deterministic flattened row ID (<fhir_id>:<component_index>)"},
+    {"name": "fhir_id", "sql_type": "TEXT", "nullable": false, "path": "root.id", "description": "Source FHIR Observation UUID"},
+    {"name": "patient_fhir_id", "sql_type": "TEXT", "nullable": false, "path": "root.subject.reference", "transform": "ref_id", "description": "FHIR Patient UUID"},
+    {"name": "encounter_fhir_id", "sql_type": "TEXT", "path": "root.encounter.reference", "transform": "ref_id", "description": "FHIR ED Encounter UUID"},
+    {"name": "loinc_code", "sql_type": "TEXT", "path": "code.coding[0].code", "description": "LOINC code (e.g. 8867-4 Heart rate, 8480-6 Systolic BP, 8462-4 Diastolic BP, 2708-6 SpO2)"},
+    {"name": "display", "sql_type": "TEXT", "path": "code.coding[0].display", "description": "Vital sign LOINC display name"},
+    {"name": "value_num", "sql_type": "DOUBLE PRECISION", "path": "valueQuantity.value", "description": "Numeric vital sign measurement"},
+    {"name": "value_string", "sql_type": "TEXT", "path": "valueString", "fallback_path": ["valueCodeableConcept.coding[0].display"], "description": "Non-numeric vital sign value if present"},
+    {"name": "unit", "sql_type": "TEXT", "path": "valueQuantity.unit", "fallback_path": ["valueQuantity.code"], "description": "Measurement unit"},
+    {"name": "effective_datetime", "sql_type": "TIMESTAMPTZ", "path": "root.effectiveDateTime", "description": "Timestamp of vital sign observation in ED"}
+  ]
+}

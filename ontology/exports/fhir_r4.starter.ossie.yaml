@@ -1,0 +1,515 @@
+version: 0.2.0
+name: chartspec_clinical_fhir_r4_starter
+description: Starter Apache Ossie semantic definitions auto-generated from SQL-on-FHIR
+  ViewDefinitions.
+datasets:
+- name: fhir_r4.fhir_patient
+  source: chartspec_clinical.fhir_r4.fhir_patient
+  description: FHIR R4 Patient demographics reconciled 1:1 with mimiciv_hosp.patients
+    via mimic_subject_id.
+  fields:
+  - name: fhir_id
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: fhir_id
+    description: FHIR Patient resource UUID
+  - name: mimic_subject_id
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: mimic_subject_id
+    description: MIMIC-IV subject_id linking FHIR Patient to mimiciv_hosp.patients
+  - name: gender
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: gender
+    description: Administrative gender
+  - name: birth_date
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: birth_date
+    description: De-identified anchor birth date
+  - name: race
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: race
+    description: US Core Race text
+  - name: ethnicity
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: ethnicity
+    description: US Core Ethnicity text
+  - name: birth_sex
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: birth_sex
+    description: US Core Birth Sex code
+  - name: marital_status
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: marital_status
+    description: Marital status code
+  - name: language
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: language
+    description: Primary communication language code
+  primary_key:
+  - fhir_id
+- name: fhir_r4.fhir_encounter
+  source: chartspec_clinical.fhir_r4.fhir_encounter
+  description: FHIR R4 Hospital Encounter mapped to mimiciv_hosp.admissions via mimic_hadm_id.
+  fields:
+  - name: fhir_id
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: fhir_id
+    description: FHIR Encounter resource UUID
+  - name: patient_fhir_id
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: patient_fhir_id
+    description: FHIR Patient UUID
+  - name: mimic_hadm_id
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: mimic_hadm_id
+    description: MIMIC-IV hospital admission ID (hadm_id)
+  - name: class_code
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: class_code
+    description: Encounter class code (AMB, EMER, IMP, ACUTE)
+  - name: status
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: status
+    description: Encounter status
+  - name: service_type
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: service_type
+    description: Hospital clinical service code
+  - name: admit_source
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: admit_source
+    description: Admission source
+  - name: discharge_disposition
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: discharge_disposition
+    description: Discharge disposition
+  - name: period_start
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: period_start
+    description: Hospital encounter start timestamp
+  - name: period_end
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: period_end
+    description: Hospital encounter end timestamp
+  primary_key:
+  - fhir_id
+- name: fhir_r4.fhir_encounter_ed
+  source: chartspec_clinical.fhir_r4.fhir_encounter_ed
+  description: FHIR R4 Emergency Department visit linked to parent hospital Encounter
+    via part_of_encounter_fhir_id.
+  fields:
+  - name: fhir_id
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: fhir_id
+    description: FHIR ED Encounter UUID
+  - name: patient_fhir_id
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: patient_fhir_id
+    description: FHIR Patient UUID
+  - name: part_of_encounter_fhir_id
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: part_of_encounter_fhir_id
+    description: Parent hospital FHIR Encounter UUID (links ED visit to inpatient
+      admission)
+  - name: mimic_ed_stay_id
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: mimic_ed_stay_id
+    description: MIMIC-IV-ED stay_id
+  - name: admit_source
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: admit_source
+    description: ED arrival transport / admit source
+  - name: discharge_disposition
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: discharge_disposition
+    description: ED disposition (ADMITTED, HOME, etc.)
+  - name: period_start
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: period_start
+    description: ED arrival timestamp
+  - name: period_end
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: period_end
+    description: ED departure timestamp
+  primary_key:
+  - fhir_id
+- name: fhir_r4.fhir_encounter_icu
+  source: chartspec_clinical.fhir_r4.fhir_encounter_icu
+  description: FHIR R4 ICU Encounter bridged to mimiciv_icu.icustays via mimic_stay_id.
+  fields:
+  - name: fhir_id
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: fhir_id
+    description: FHIR ICU Encounter UUID
+  - name: patient_fhir_id
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: patient_fhir_id
+    description: FHIR Patient UUID
+  - name: part_of_encounter_fhir_id
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: part_of_encounter_fhir_id
+    description: Parent hospital FHIR Encounter UUID
+  - name: mimic_stay_id
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: mimic_stay_id
+    description: MIMIC-IV ICU stay_id
+  - name: period_start
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: period_start
+    description: ICU encounter start timestamp
+  - name: period_end
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: period_end
+    description: ICU encounter end timestamp
+  primary_key:
+  - fhir_id
+- name: fhir_r4.fhir_condition
+  source: chartspec_clinical.fhir_r4.fhir_condition
+  description: FHIR R4 diagnoses from inpatient admissions (MimicCondition) and ED
+    visits (MimicConditionED).
+  fields:
+  - name: fhir_id
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: fhir_id
+    description: FHIR Condition UUID
+  - name: patient_fhir_id
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: patient_fhir_id
+    description: FHIR Patient UUID
+  - name: encounter_fhir_id
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: encounter_fhir_id
+    description: FHIR Encounter or ED Encounter UUID
+  - name: code
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: code
+    description: ICD-9 or ICD-10 diagnosis code
+  - name: code_system
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: code_system
+    description: Terminology system URI
+  - name: display
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: display
+    description: Diagnosis text description
+  - name: category
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: category
+    description: Condition category (e.g. encounter-diagnosis)
+  - name: source_profile
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: source_profile
+    description: Source NDJSON file profile (MimicCondition or MimicConditionED)
+  primary_key:
+  - fhir_id
+- name: fhir_r4.fhir_observation_vitals_ed
+  source: chartspec_clinical.fhir_r4.fhir_observation_vitals_ed
+  description: FHIR R4 ED vital signs flattened with blood pressure panels (85354-9)
+    exploded into systolic (8480-6) and diastolic (8462-4) rows.
+  fields:
+  - name: obs_row_id
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: obs_row_id
+    description: Deterministic flattened row ID (<fhir_id>:<component_index>)
+  - name: fhir_id
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: fhir_id
+    description: Source FHIR Observation UUID
+  - name: patient_fhir_id
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: patient_fhir_id
+    description: FHIR Patient UUID
+  - name: encounter_fhir_id
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: encounter_fhir_id
+    description: FHIR ED Encounter UUID
+  - name: loinc_code
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: loinc_code
+    description: LOINC code (e.g. 8867-4 Heart rate, 8480-6 Systolic BP, 8462-4 Diastolic
+      BP, 2708-6 SpO2)
+  - name: display
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: display
+    description: Vital sign LOINC display name
+  - name: value_num
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: value_num
+    description: Numeric vital sign measurement
+  - name: value_string
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: value_string
+    description: Non-numeric vital sign value if present
+  - name: unit
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: unit
+    description: Measurement unit
+  - name: effective_datetime
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: effective_datetime
+    description: Timestamp of vital sign observation in ED
+  primary_key:
+  - obs_row_id
+- name: fhir_r4.fhir_med_admin_icu
+  source: chartspec_clinical.fhir_r4.fhir_med_admin_icu
+  description: FHIR R4 ICU medication administrations mapped from MimicMedicationAdministrationICU.
+  fields:
+  - name: fhir_id
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: fhir_id
+    description: FHIR MedicationAdministration UUID
+  - name: patient_fhir_id
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: patient_fhir_id
+    description: FHIR Patient UUID
+  - name: encounter_fhir_id
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: encounter_fhir_id
+    description: FHIR ICU Encounter UUID
+  - name: mimic_itemid
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: mimic_itemid
+    description: MIMIC-IV d_items itemid
+  - name: medication_display
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: medication_display
+    description: Medication / fluid display label
+  - name: category
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: category
+    description: ICU medication administration category
+  - name: dose_value
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: dose_value
+    description: Delivered dose amount
+  - name: dose_unit
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: dose_unit
+    description: Delivered dose unit
+  - name: rate_value
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: rate_value
+    description: Infusion rate value
+  - name: rate_unit
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: rate_unit
+    description: Infusion rate unit
+  - name: method
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: method
+    description: Administration method (e.g. Bolus, Continuous IV)
+  - name: effective_start
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: effective_start
+    description: Administration start or event timestamp
+  - name: effective_end
+    expression:
+      dialects:
+      - dialect: ANSI_SQL
+        expression: effective_end
+    description: Administration end timestamp for continuous infusions
+  primary_key:
+  - fhir_id
+relationships:
+- name: fhir_patient_mimic_fk
+  from: fhir_r4.fhir_patient
+  to: mimiciv_hosp.patients
+  from_columns:
+  - mimic_subject_id
+  to_columns:
+  - subject_id
+- name: fhir_encounter_patient_fk
+  from: fhir_r4.fhir_encounter
+  to: fhir_r4.fhir_patient
+  from_columns:
+  - patient_fhir_id
+  to_columns:
+  - fhir_id
+- name: fhir_encounter_hadm_fk
+  from: fhir_r4.fhir_encounter
+  to: mimiciv_hosp.admissions
+  from_columns:
+  - mimic_hadm_id
+  to_columns:
+  - hadm_id
+- name: fhir_encounter_ed_patient_fk
+  from: fhir_r4.fhir_encounter_ed
+  to: fhir_r4.fhir_patient
+  from_columns:
+  - patient_fhir_id
+  to_columns:
+  - fhir_id
+- name: fhir_encounter_icu_patient_fk
+  from: fhir_r4.fhir_encounter_icu
+  to: fhir_r4.fhir_patient
+  from_columns:
+  - patient_fhir_id
+  to_columns:
+  - fhir_id
+- name: fhir_encounter_icu_stay_fk
+  from: fhir_r4.fhir_encounter_icu
+  to: mimiciv_icu.icustays
+  from_columns:
+  - mimic_stay_id
+  to_columns:
+  - stay_id
+- name: fhir_condition_patient_fk
+  from: fhir_r4.fhir_condition
+  to: fhir_r4.fhir_patient
+  from_columns:
+  - patient_fhir_id
+  to_columns:
+  - fhir_id
+- name: fhir_vitals_ed_patient_fk
+  from: fhir_r4.fhir_observation_vitals_ed
+  to: fhir_r4.fhir_patient
+  from_columns:
+  - patient_fhir_id
+  to_columns:
+  - fhir_id
+- name: fhir_vitals_ed_enc_fk
+  from: fhir_r4.fhir_observation_vitals_ed
+  to: fhir_r4.fhir_encounter_ed
+  from_columns:
+  - encounter_fhir_id
+  to_columns:
+  - fhir_id
+- name: fhir_med_icu_patient_fk
+  from: fhir_r4.fhir_med_admin_icu
+  to: fhir_r4.fhir_patient
+  from_columns:
+  - patient_fhir_id
+  to_columns:
+  - fhir_id
+- name: fhir_med_icu_enc_fk
+  from: fhir_r4.fhir_med_admin_icu
+  to: fhir_r4.fhir_encounter_icu
+  from_columns:
+  - encounter_fhir_id
+  to_columns:
+  - fhir_id

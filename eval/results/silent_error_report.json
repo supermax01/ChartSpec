@@ -1,0 +1,121 @@
+{
+  "evaluated_questions": 75,
+  "arms": {
+    "arm0_schema_only": {
+      "total": 75,
+      "correct": 61,
+      "accuracy_pct": 81.33,
+      "broken_run_pct": 0.0
+    },
+    "arm1_auto_compiled": {
+      "total": 75,
+      "correct": 61,
+      "accuracy_pct": 81.33,
+      "broken_run_pct": 0.0
+    },
+    "arm2_certified_ontology": {
+      "total": 75,
+      "correct": 69,
+      "accuracy_pct": 92.0,
+      "broken_run_pct": 0.0
+    }
+  },
+  "delta_arm2_vs_arm0_pts": 10.67,
+  "by_category": {
+    "cryptic_lookup": {
+      "total": 15,
+      "arm0_correct": 13,
+      "arm1_correct": 14,
+      "arm2_correct": 14
+    },
+    "unit_normalization": {
+      "total": 15,
+      "arm0_correct": 12,
+      "arm1_correct": 12,
+      "arm2_correct": 15
+    },
+    "grain_fanout": {
+      "total": 15,
+      "arm0_correct": 13,
+      "arm1_correct": 13,
+      "arm2_correct": 14
+    },
+    "clinical_logic": {
+      "total": 15,
+      "arm0_correct": 11,
+      "arm1_correct": 10,
+      "arm2_correct": 14
+    },
+    "cross_schema_fhir": {
+      "total": 15,
+      "arm0_correct": 12,
+      "arm1_correct": 12,
+      "arm2_correct": 12
+    }
+  },
+  "by_difficulty": {
+    "simple": {
+      "total": 20,
+      "arm0_correct": 18,
+      "arm1_correct": 19,
+      "arm2_correct": 20
+    },
+    "moderate": {
+      "total": 30,
+      "arm0_correct": 27,
+      "arm1_correct": 27,
+      "arm2_correct": 29
+    },
+    "hard": {
+      "total": 25,
+      "arm0_correct": 16,
+      "arm1_correct": 15,
+      "arm2_correct": 20
+    }
+  },
+  "silent_errors_prevented_counts": {
+    "cryptic_code_or_dictionary_mismatch": 1,
+    "unit_normalization_mismatch": 3,
+    "grain_boundary_mismatch": 1,
+    "clinical_definition_window_mismatch": 1,
+    "incomplete_kdigo_rolling_window_logic": 2
+  },
+  "fixed_count": 8,
+  "broken_count": 0,
+  "top_bug_traces": [
+    {
+      "question_id": 8,
+      "category": "cryptic_lookup",
+      "difficulty": "moderate",
+      "trap_summary": "microbiologyevents positive organism culture filtering",
+      "question": "List the top 5 most frequently isolated organisms (org_name) from BLOOD CULTURE specimens in microbiologyevents. Return org_name and isolate_count ordered by isolate_count descending, org_name ascending.",
+      "silent_error_mode": "cryptic_code_or_dictionary_mismatch",
+      "control_sql": "SELECT org_name, COUNT(DISTINCT (micro_specimen_id, isolate_num)) AS isolate_count FROM mimiciv_hosp.microbiologyevents WHERE spec_type_desc = 'BLOOD CULTURE' AND org_name IS NOT NULL GROUP BY org_name ORDER BY isolate_count DESC, org_name ASC LIMIT 5;",
+      "treatment_sql": "select org_name, count(*) isolate_count from mimiciv_hosp.microbiologyevents where spec_type_desc='BLOOD CULTURE' and org_name is not null group by org_name order by isolate_count desc, org_name limit 5",
+      "gold_sql": "SELECT org_name, COUNT(*) AS isolate_count FROM mimiciv_hosp.microbiologyevents WHERE UPPER(spec_type_desc) = 'BLOOD CULTURE' AND org_name IS NOT NULL GROUP BY org_name ORDER BY isolate_count DESC, org_name ASC LIMIT 5"
+    },
+    {
+      "question_id": 19,
+      "category": "unit_normalization",
+      "difficulty": "simple",
+      "trap_summary": "outputevents uniform mL unit verification",
+      "question": "What is the total urine and fluid output volume (mL) recorded in outputevents across all ICU stays? Return total_output_ml rounded to 2 decimal places.",
+      "silent_error_mode": "unit_normalization_mismatch",
+      "control_sql": "SELECT ROUND(SUM(value)::numeric, 2) AS total_output_ml FROM mimiciv_icu.outputevents WHERE valueuom = 'mL' AND stay_id IS NOT NULL;",
+      "treatment_sql": "SELECT ROUND(CAST(SUM(value) AS NUMERIC),2) AS total_output_ml FROM mimiciv_icu.outputevents",
+      "gold_sql": "SELECT ROUND(SUM(value)::numeric, 2) AS total_output_ml FROM mimiciv_icu.outputevents WHERE LOWER(valueuom) = 'ml'"
+    },
+    {
+      "question_id": 27,
+      "category": "unit_normalization",
+      "difficulty": "hard",
+      "trap_summary": "First-24h urine output normalized by Admission Weight (mL/kg/hr)",
+      "question": "Find the 5 ICU stays with the lowest first-24h weight-normalized urine output (mL/kg/hr, using outputevents in mL divided by Admission Weight (Kg) * 24). Return stay_id and uo_ml_kg_hr rounded to 2 decimal places, ordered by uo_ml_kg_hr ascending, stay_id ascending.",
+      "silent_error_mode": "unit_normalization_mismatch",
+      "control_sql": "WITH w AS ( SELECT DISTINCT ON (c.stay_id) c.stay_id, c.valuenum AS weight FROM mimiciv_icu.chartevents c JOIN mimiciv_icu.d_items d ON d.itemid = c.itemid WHERE d.label = 'Admission Weight (Kg)' AND c.valuenum > 0 ORDER BY c.stay_id, c.charttime ), uo AS ( SELECT i.stay_id, SUM(CASE WHEN o.itemid = 227488 THEN -o.value ELSE o.value END) AS total_ml FROM mimiciv_icu.icustays i JOIN mimiciv_icu.outputevents o ON o.stay_id = i.stay_id AND o.charttime >= i.intime AND o.charttime < i.intime + interval '24 hours' WHERE o.itemid IN (226559,226560,226561,226584,226563,226564,226565,226567,226557,226558,227488,227489) GROUP BY i.stay_id ) SELECT uo.stay_id, ROUND((uo.total_ml / (w.weight * 24))::numeric, 2) AS uo_ml_kg_hr FROM uo JOIN w ON w.stay_id = uo.stay_id ORDER BY uo_ml_kg_hr ASC, uo.stay_id ASC LIMIT 5;",
+      "treatment_sql": "WITH uo_24h AS (SELECT i.stay_id, SUM(oe.value) AS total_uo_ml FROM mimiciv_icu.icustays i JOIN mimiciv_icu.outputevents oe ON i.stay_id = oe.stay_id AND LOWER(oe.valueuom)='ml' AND oe.charttime >= i.intime AND oe.charttime < i.intime + INTERVAL '24 hours' GROUP BY i.stay_id), wt AS (SELECT stay_id, AVG(valuenum) AS weight_kg FROM mimiciv_icu.chartevents WHERE itemid = 226512 AND valuenum > 0 GROUP BY stay_id)\nSELECT u.stay_id, ROUND((u.total_uo_ml / (w.weight_kg * 24.0))::numeric, 2) AS uo_ml_kg_hr FROM uo_24h u JOIN wt w ON u.stay_id = w.stay_id ORDER BY uo_ml_kg_hr ASC, u.stay_id ASC LIMIT 5",
+      "gold_sql": "WITH uo_24h AS ( SELECT i.stay_id, SUM(oe.value) AS total_uo_ml FROM mimiciv_icu.icustays i JOIN mimiciv_icu.outputevents oe ON i.stay_id = oe.stay_id AND LOWER(oe.valueuom) = 'ml' AND oe.charttime >= i.intime AND oe.charttime < i.intime + INTERVAL '24 hours' GROUP BY i.stay_id ), wt AS ( SELECT stay_id, AVG(valuenum) AS weight_kg FROM mimiciv_icu.chartevents WHERE itemid = 226512 AND valuenum > 0 GROUP BY stay_id ) SELECT u.stay_id, ROUND((u.total_uo_ml / (w.weight_kg * 24.0))::numeric, 2) AS uo_ml_kg_hr FROM uo_24h u JOIN wt w ON u.stay_id = w.stay_id ORDER BY uo_ml_kg_hr ASC, u.stay_id ASC LIMIT 5"
+    }
+  ],
+  "broken_cases": []
+}

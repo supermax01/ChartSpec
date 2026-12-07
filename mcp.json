@@ -1,0 +1,7 @@
+{
+  "mcpServers": {
+    "chartspec-auto-ontology": {
+      "url": "http://localhost:3003/mcp"
+    }
+  }
+}
