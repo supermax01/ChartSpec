@@ -45,6 +45,7 @@ def verify_all_gold_sql(
     db_url: str | None = None,
     *,
     max_ms: float = 2000.0,
+    write_output: bool = True,
 ) -> dict[str, Any]:
     eval_items = json.loads((dataset_dir / "evaluation.json").read_text(encoding="utf-8"))
     tax_items = json.loads((dataset_dir / "question_taxonomy.json").read_text(encoding="utf-8"))
@@ -95,8 +96,9 @@ def verify_all_gold_sql(
         "max_elapsed_ms": max_observed_ms,
         "results": records,
     }
-    out_path = dataset_dir / "gold_verification.json"
-    out_path.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+    if write_output:
+        out_path = dataset_dir / "gold_verification.json"
+        out_path.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     return summary
 
 
@@ -104,9 +106,18 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dataset-dir", type=Path, default=DATASET_DIR)
     parser.add_argument("--db-url", default=_default_db_url())
+    parser.add_argument(
+        "--no-write",
+        action="store_true",
+        help="Verify live SQL execution without modifying gold_verification.json.",
+    )
     args = parser.parse_args()
 
-    summary = verify_all_gold_sql(args.dataset_dir, args.db_url)
+    summary = verify_all_gold_sql(
+        args.dataset_dir,
+        args.db_url,
+        write_output=not args.no_write,
+    )
     print(
         f"Verified {summary['total_verified']}/75 gold SQL queries "
         f"(max runtime: {summary['max_elapsed_ms']} ms)."

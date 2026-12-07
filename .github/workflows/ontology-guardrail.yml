@@ -10,9 +10,11 @@ on:
       - "data/view_definitions/**"
       - "ontology/**"
       - "chartspec/**"
+      - "eval/**"
       - "services/**"
       - "scripts/**"
       - "tests/**"
+      - "web/**"
 
 jobs:
   guardrail:
@@ -34,5 +36,23 @@ jobs:
       - name: Run unit tests (offline suite)
         run: uv run pytest -v -k "not live_postgres"
 
-      - name: Check schema drift against certified ontology
+      - name: Check schema drift against certified ontology and 75 gold queries
         run: uv run python scripts/check_ontology_drift.py --markdown-out drift_report.md
+
+  web-build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install dependencies & verify Next.js production build
+        run: npm ci && npm run build

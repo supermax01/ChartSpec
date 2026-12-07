@@ -1,4 +1,4 @@
-.PHONY: bootstrap up down logs seed profile export-preview verify-gold apply-ontology export-ontology eval-smoke eval drift mcp ui-dev ui-build test lint check-compose
+.PHONY: bootstrap up down logs seed profile export-preview verify-gold apply-ontology export-ontology eval-smoke eval drift mcp ui-dev ui-build ui-docker test lint check-compose
 
 bootstrap:
 	./scripts/bootstrap_upstream.sh
@@ -43,10 +43,13 @@ mcp:
 	./scripts/run_mcp.sh
 
 ui-dev:
-	cd web && npm run dev
+	set -a; [ -f .env ] && . ./.env; set +a; cd web && npm install && npm run dev -- -p 3010
 
 ui-build:
 	cd web && npm run build
+
+ui-docker:
+	docker compose --profile ui up -d --build chartspec-ui
 
 test:
 	uv run pytest -v

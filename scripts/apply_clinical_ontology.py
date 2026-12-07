@@ -17,6 +17,7 @@ import os
 import sys
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 from dotenv import dotenv_values
@@ -50,19 +51,40 @@ def _default_settings() -> dict[str, str]:
     }
 
 
+def _is_local_url(url: str) -> bool:
+    host = (urlparse(url).hostname or "").lower()
+    return host in {"localhost", "127.0.0.1", "::1"}
+
+
 def sign_in_session(client: httpx.Client, email: str, password: str) -> None:
     """Authenticate against Auto Ontology Better Auth email/password endpoint."""
+    origin = str(client.base_url).rstrip("/")
     resp = client.post(
         "/api/auth/sign-in/email",
         json={"email": email, "password": password},
+        headers={"Origin": origin} if origin else None,
     )
     if resp.status_code >= 400:
         raise RuntimeError(f"Auth sign-in failed ({resp.status_code}): {resp.text}")
 
 
-def _extract_table_term_map(graph_payload: dict[str, Any]) -> dict[str, str]:
-    """Map 'schema.table' (and bare 'table') -> term_id from /api/exploration/graph."""
+def _format_enriched_term_description(term_spec: dict[str, Any]) -> str:
+    base = str(term_spec.get("description") or "").strip()
+    grain = str(term_spec.get("grain") or "").strip()
+    synonyms = [str(s).strip() for s in (term_spec.get("synonyms") or []) if str(s).strip()]
+    prefix = f"[Grain: {grain}] " if grain and "[grain:" not in base.lower() else ""
+    suffix = (
+        f" Synonyms: {', '.join(synonyms)}."
+        if synonyms and "synonyms:" not in base.lower()
+        else ""
+    )
+    return f"{prefix}{base}{suffix}".strip()
+
+
+def _extract_table_maps(graph_payload: dict[str, Any]) -> tuple[dict[str, str], dict[str, str]]:
+    """Map 'schema.table' (and bare 'table') -> (term_id, table_node_id) from exploration graph."""
     table_to_term: dict[str, str] = {}
+    table_to_node_id: dict[str, str] = {}
     nodes = graph_payload.get("nodes") or []
     edges = graph_payload.get("edges") or []
     node_by_id = {str(n.get("id")): n for n in nodes if isinstance(n, dict) and n.get("id")}
@@ -85,11 +107,17 @@ def _extract_table_term_map(graph_payload: dict[str, Any]) -> dict[str, str]:
         schema = str(table_node.get("schema") or table_node.get("schema_name") or "").strip()
         tname = str(table_node.get("name") or table_node.get("label") or "").strip()
         tid = str(term_node.get("id"))
+        tbl_id = str(table_node.get("id") or "")
         if tname:
             table_to_term[tname.lower()] = tid
+            if tbl_id:
+                table_to_node_id[tname.lower()] = tbl_id
             if schema:
-                table_to_term[f"{schema}.{tname}".lower()] = tid
-    return table_to_term
+                fq = f"{schema}.{tname}".lower()
+                table_to_term[fq] = tid
+                if tbl_id:
+                    table_to_node_id[fq] = tbl_id
+    return table_to_term, table_to_node_id
 
 
 def _ask_chat_completion(client: httpx.Client, question: str) -> dict[str, Any]:
@@ -144,6 +172,7 @@ def apply_ontology(
     # Authoritative 1-to-1 primary table->term mapping via /api/exploration/terms/{tid}/details
     # (filter to 'REPRESENTS' edges so HAS_ATTRIBUTE neighbor tables do not overwrite ownership).
     represents_map: dict[str, str] = {}
+    table_node_map: dict[str, str] = {}
     has_live_details = False
     for t in term_list:
         if not isinstance(t, dict) or not t.get("id"):
@@ -169,10 +198,16 @@ def apply_ontology(
                 continue
             tname_tbl = str(tbl.get("name") or "").strip().lower()
             sname_tbl = str(tbl.get("schema_name") or "").strip().lower()
+            tbl_id = str(tbl.get("id") or "").strip()
             if tname_tbl:
                 represents_map.setdefault(tname_tbl, tid)
+                if tbl_id:
+                    table_node_map.setdefault(tname_tbl, tbl_id)
                 if sname_tbl:
-                    represents_map[f"{sname_tbl}.{tname_tbl}"] = tid
+                    fq_tbl = f"{sname_tbl}.{tname_tbl}"
+                    represents_map[fq_tbl] = tid
+                    if tbl_id:
+                        table_node_map[fq_tbl] = tbl_id
 
     table_to_term_id: dict[str, str] = {}
     if has_live_details:
@@ -183,7 +218,7 @@ def apply_ontology(
             graph_json = graph_resp.json()
             if isinstance(graph_json, dict) and isinstance(graph_json.get("data"), dict):
                 graph_json = graph_json["data"]
-            table_to_term_id = _extract_table_term_map(graph_json)
+            table_to_term_id, table_node_map = _extract_table_maps(graph_json)
 
     # 1. Match & certify Terms (two-pass rename avoids uq_term_name_source swap collisions)
     resolved_term_ids: dict[str, str] = {}
@@ -191,10 +226,13 @@ def apply_ontology(
     unmatched_terms: list[str] = []
     matched_specs: list[tuple[dict[str, Any], str]] = []
 
-    current_name_by_tid = {
-        str(t.get("id")): str(t.get("name") or "")
+    current_term_by_tid = {
+        str(t.get("id")): t
         for t in term_list
         if isinstance(t, dict) and t.get("id")
+    }
+    current_name_by_tid = {
+        tid: str(t.get("name") or "") for tid, t in current_term_by_tid.items()
     }
 
     for term_spec in pack.get("terms", []):
@@ -231,45 +269,144 @@ def apply_ontology(
                 )
                 tmp_resp.raise_for_status()
 
+    certified_column_attributes_count = 0
+    hydrated_table_nodes_count = 0
+    hydrated_column_nodes_count = 0
+
     for term_spec, tid_str in matched_specs:
         tname = term_spec["name"]
+        target_table = term_spec["target_table"].lower()
+        bare_table = target_table.split(".", 1)[-1]
+        enriched_desc = _format_enriched_term_description(term_spec)
+        is_cert = bool(term_spec.get("certified", True))
+
         if not dry_run:
-            patch_resp = client.patch(
-                f"/api/terms/{tid_str}",
-                json={
-                    "name": tname,
-                    "description": term_spec["description"].strip(),
-                    "name_certified": True,
-                    "description_certified": True,
-                },
+            cur_term = current_term_by_tid.get(tid_str) or {}
+            term_already_synced = (
+                str(cur_term.get("name") or "").strip() == tname
+                and str(cur_term.get("description") or "").strip() == enriched_desc
+                and bool(cur_term.get("name_certified")) is is_cert
+                and bool(cur_term.get("description_certified")) is is_cert
             )
-            patch_resp.raise_for_status()
+            if not term_already_synced:
+                patch_resp = client.patch(
+                    f"/api/terms/{tid_str}",
+                    json={
+                        "name": tname,
+                        "description": enriched_desc,
+                        "name_certified": is_cert,
+                        "description_certified": is_cert,
+                    },
+                )
+                patch_resp.raise_for_status()
+
+            # Hydrate catalog Table node description so native/Ossie exports carry full metadata
+            tbl_node_id = table_node_map.get(target_table) or table_node_map.get(bare_table)
+            if tbl_node_id:
+                node_resp = client.patch(
+                    f"/api/nodes/{tbl_node_id}",
+                    json={
+                        "description": enriched_desc,
+                        "description_certified": is_cert,
+                    },
+                )
+                if node_resp.status_code < 400:
+                    hydrated_table_nodes_count += 1
+                elif node_resp.status_code != 404:
+                    node_resp.raise_for_status()
+
+            # Hydrate & certify ColumnAttributes (the exact strings embedded in semantic VDB)
+            col_specs_by_name = {
+                str(c["name"]).strip().lower(): c
+                for c in (term_spec.get("columns") or [])
+                if isinstance(c, dict) and c.get("name")
+            }
+            ca_resp = client.get(f"/api/terms/{tid_str}/column-attributes")
+            if ca_resp.status_code == 200:
+                ca_raw = ca_resp.json()
+                ca_items = (
+                    ca_raw
+                    if isinstance(ca_raw, list)
+                    else (ca_raw.get("data") or ca_raw.get("items") or [])
+                )
+                for ca in ca_items:
+                    if not isinstance(ca, dict) or not ca.get("id"):
+                        continue
+                    ca_id = str(ca["id"])
+                    prim_col = ca.get("primary_column") or {}
+                    col_name = str(
+                        ca.get("source_column")
+                        or (prim_col.get("column_name") if isinstance(prim_col, dict) else "")
+                        or ca.get("name")
+                        or ""
+                    ).strip().lower()
+                    cspec = col_specs_by_name.get(col_name)
+                    wanted_desc = (
+                        str(cspec["description"]).strip()
+                        if cspec and cspec.get("description")
+                        else None
+                    )
+                    ca_already_synced = bool(ca.get("certified")) is is_cert and (
+                        wanted_desc is None
+                        or str(ca.get("description") or "").strip() == wanted_desc
+                    )
+                    if ca_already_synced:
+                        certified_column_attributes_count += 1
+                        continue
+
+                    ca_patch: dict[str, Any] = {"certified": is_cert}
+                    if cspec:
+                        if wanted_desc:
+                            ca_patch["description"] = wanted_desc
+                        dtype = str(ca.get("datatype") or "").lower()
+                        if cspec.get("value_examples") and any(
+                            t in dtype for t in ("char", "text", "string")
+                        ):
+                            ca_patch["sample_values"] = [
+                                str(v) for v in cspec["value_examples"]
+                            ]
+                    up_ca = client.patch(
+                        f"/api/terms/{tid_str}/column-attributes/{ca_id}",
+                        json=ca_patch,
+                    )
+                    if up_ca.status_code == 422 and "sample_values" in ca_patch:
+                        ca_patch.pop("sample_values", None)
+                        up_ca = client.patch(
+                            f"/api/terms/{tid_str}/column-attributes/{ca_id}",
+                            json=ca_patch,
+                        )
+                    if up_ca.status_code < 400:
+                        certified_column_attributes_count += 1
+                    elif up_ca.status_code != 404:
+                        up_ca.raise_for_status()
+
+                    if (
+                        wanted_desc
+                        and isinstance(prim_col, dict)
+                        and prim_col.get("id")
+                    ):
+                        col_node_resp = client.patch(
+                            f"/api/nodes/{prim_col['id']}",
+                            json={
+                                "description": wanted_desc,
+                                "description_certified": is_cert,
+                            },
+                        )
+                        if col_node_resp.status_code < 400:
+                            hydrated_column_nodes_count += 1
+                        elif col_node_resp.status_code != 404:
+                            col_node_resp.raise_for_status()
+
         certified_terms.append(tname)
 
-    # 2. Validate & upsert SQL Attributes
-    validated_attrs: list[dict[str, Any]] = []
-    for attr in pack.get("sql_attributes", []):
-        term_name = attr["term_name"]
-        tid = resolved_term_ids.get(term_name)
-        if not tid:
-            raise RuntimeError(
-                f"Cannot attach SQL attribute {attr['name']!r}: Term {term_name!r} not found. "
-                f"Unmatched terms: {unmatched_terms}"
-            )
-
-        val_resp = client.post(
-            "/api/sql-attributes/validate",
-            json={"expression": attr["expression"].strip(), "term_id": tid},
-        )
-        if val_resp.status_code == 422:
-            raise RuntimeError(
-                f"SQL attribute {attr['name']!r} failed validation (422): {val_resp.text}"
-            )
-        val_resp.raise_for_status()
-
-        if not dry_run:
-            existing_resp = client.get(f"/api/terms/{tid}/sql-attributes")
-            existing_resp.raise_for_status()
+    # 2. Validate & upsert SQL Attributes (fetch existing per term first so validate
+    #    excludes the attribute's own ID on idempotent re-runs).
+    existing_sql_attrs_by_tid: dict[str, dict[str, dict[str, Any]]] = {}
+    if not dry_run:
+        for tid_val in sorted(set(resolved_term_ids.values())):
+            existing_resp = client.get(f"/api/terms/{tid_val}/sql-attributes")
+            if existing_resp.status_code != 200:
+                continue
             existing_raw = existing_resp.json()
             existing_items = (
                 existing_raw
@@ -280,11 +417,45 @@ def apply_ontology(
                     or []
                 )
             )
-            existing_by_name = {
+            existing_sql_attrs_by_tid[tid_val] = {
                 str(x.get("name", "")).strip(): x
                 for x in existing_items
                 if isinstance(x, dict)
             }
+
+    validated_attrs: list[dict[str, Any]] = []
+    for attr in pack.get("sql_attributes", []):
+        term_name = attr["term_name"]
+        tid = resolved_term_ids.get(term_name)
+        if not tid:
+            raise RuntimeError(
+                f"Cannot attach SQL attribute {attr['name']!r}: Term {term_name!r} not found. "
+                f"Unmatched terms: {unmatched_terms}"
+            )
+
+        existing_by_name = existing_sql_attrs_by_tid.get(tid, {})
+        existing_attr = existing_by_name.get(attr["name"])
+        existing_id = (
+            str(existing_attr["id"])
+            if existing_attr and existing_attr.get("id")
+            else None
+        )
+
+        val_body: dict[str, Any] = {
+            "expression": attr["expression"].strip(),
+            "term_id": tid,
+        }
+        if existing_id:
+            val_body["attribute_id"] = existing_id
+
+        val_resp = client.post("/api/sql-attributes/validate", json=val_body)
+        if val_resp.status_code == 422:
+            raise RuntimeError(
+                f"SQL attribute {attr['name']!r} failed validation (422): {val_resp.text}"
+            )
+        val_resp.raise_for_status()
+
+        if not dry_run:
             payload = {
                 "name": attr["name"],
                 "description": attr["description"].strip(),
@@ -292,19 +463,44 @@ def apply_ontology(
                 "term_id": tid,
                 "source": "manual",
             }
-            if attr["name"] in existing_by_name:
-                attr_id = existing_by_name[attr["name"]]["id"]
-                up_resp = client.put(f"/api/sql-attributes/{attr_id}", json=payload)
+            attr_id: str | None = existing_id
+            if existing_id is not None:
+                up_resp = client.put(f"/api/sql-attributes/{existing_id}", json=payload)
                 up_resp.raise_for_status()
                 action = "updated"
             else:
                 cr_resp = client.post("/api/sql-attributes", json=payload)
                 cr_resp.raise_for_status()
+                cr_json = cr_resp.json() if cr_resp.content else {}
+                if isinstance(cr_json, dict):
+                    raw_data = cr_json.get("data")
+                    inner = raw_data if isinstance(raw_data, dict) else cr_json
+                    if isinstance(inner, dict) and inner.get("id"):
+                        attr_id = str(inner["id"])
                 action = "created"
+
+            # PUT/POST with expression does not set certified=True in Auto Ontology;
+            # apply metadata-only PATCH /api/sql-attributes/{attr_id} to certify it.
+            is_attr_certified = bool(attr.get("certified", True))
+            if attr_id and is_attr_certified:
+                cert_resp = client.patch(
+                    f"/api/sql-attributes/{attr_id}",
+                    json={"certified": True},
+                )
+                if cert_resp.status_code >= 400 and cert_resp.status_code != 404:
+                    cert_resp.raise_for_status()
         else:
             action = "validated_dry_run"
+            is_attr_certified = bool(attr.get("certified", True))
 
-        validated_attrs.append({"name": attr["name"], "term_id": tid, "action": action})
+        validated_attrs.append(
+            {
+                "name": attr["name"],
+                "term_id": tid,
+                "action": action,
+                "certified": is_attr_certified,
+            }
+        )
 
     # 3. Validate & register CustomAnalyses for each SQL attribute
     existing_ca_by_name: dict[str, str] = {}
@@ -378,6 +574,9 @@ def apply_ontology(
         "spec_sha256": hashlib.sha256(spec_bytes).hexdigest(),
         "dry_run": dry_run,
         "certified_terms_count": len(certified_terms),
+        "certified_column_attributes_count": certified_column_attributes_count,
+        "hydrated_table_nodes_count": hydrated_table_nodes_count,
+        "hydrated_column_nodes_count": hydrated_column_nodes_count,
         "unmatched_terms": unmatched_terms,
         "sql_attributes": validated_attrs,
         "custom_analyses": custom_analyses_status,
@@ -407,7 +606,12 @@ def main() -> None:
     if args.api_token:
         headers["x-api-key"] = args.api_token
 
-    with httpx.Client(base_url=args.api_url, headers=headers, timeout=120.0) as client:
+    with httpx.Client(
+        base_url=args.api_url,
+        headers=headers,
+        timeout=120.0,
+        trust_env=not _is_local_url(args.api_url),
+    ) as client:
         if not args.api_token:
             sign_in_session(client, args.email, args.password)
         receipt = apply_ontology(

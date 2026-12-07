@@ -18,7 +18,7 @@ data/raw/
 eval/results/tmp/
 eval/results/arm1_auto_compiled/
 eval/results/arm2_certified/
-eval/results/smoke/
+eval/results/smoke*
 
 # Node / Next.js UI
 web/node_modules/

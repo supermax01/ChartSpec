@@ -23,25 +23,23 @@ from chartspec.ontology.pack import (  # noqa: E402
     load_clinical_pack,
     validate_pack_sql_syntax,
 )
-from scripts.apply_clinical_ontology import sign_in_session  # noqa: E402
+from scripts.apply_clinical_ontology import _is_local_url, sign_in_session  # noqa: E402
 
 
 def _sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def export_offline_preview(spec_path: Path) -> dict:
-    pack = load_clinical_pack(spec_path)
-    errors = validate_pack_sql_syntax(pack)
-    if errors:
-        raise ValueError("Invalid SQL in clinical pack:\n" + "\n".join(errors))
-
-    exports_dir = ROOT_DIR / "ontology" / "exports"
-    exports_dir.mkdir(parents=True, exist_ok=True)
-
-    preview_yaml_path = exports_dir / "clinical-ontology.preview.yaml"
-    preview_bytes = build_offline_native_yaml(pack).encode("utf-8")
-    preview_yaml_path.write_bytes(preview_bytes)
+def _sync_local_pack_exports(pack: dict, *, include_preview: bool = False) -> dict[str, str]:
+    """Write eval metadata/custom_analyses JSON (plus optional offline preview YAML)."""
+    artifacts: dict[str, str] = {}
+    if include_preview:
+        exports_dir = ROOT_DIR / "ontology" / "exports"
+        exports_dir.mkdir(parents=True, exist_ok=True)
+        preview_yaml_path = exports_dir / "clinical-ontology.preview.yaml"
+        preview_bytes = build_offline_native_yaml(pack).encode("utf-8")
+        preview_yaml_path.write_bytes(preview_bytes)
+        artifacts[str(preview_yaml_path.relative_to(ROOT_DIR))] = _sha256_bytes(preview_bytes)
 
     dataset_dir = ROOT_DIR / "eval" / "datasets" / "mimic_icu_clinical"
     dataset_dir.mkdir(parents=True, exist_ok=True)
@@ -57,17 +55,26 @@ def export_offline_preview(spec_path: Path) -> dict:
     metadata_path.write_bytes(metadata_bytes)
     analyses_path.write_bytes(analyses_bytes)
 
+    artifacts[str(metadata_path.relative_to(ROOT_DIR))] = _sha256_bytes(metadata_bytes)
+    artifacts[str(analyses_path.relative_to(ROOT_DIR))] = _sha256_bytes(analyses_bytes)
+    return artifacts
+
+
+def export_offline_preview(spec_path: Path) -> dict:
+    pack = load_clinical_pack(spec_path)
+    errors = validate_pack_sql_syntax(pack)
+    if errors:
+        raise ValueError("Invalid SQL in clinical pack:\n" + "\n".join(errors))
+
+    local_hashes = _sync_local_pack_exports(pack, include_preview=True)
+
     receipt = {
         "mode": "offline_preview_pending_live_export",
         "pack_name": pack["pack_name"],
         "version": pack["version"],
         "terms_count": len(pack["terms"]),
         "sql_attributes_count": len(pack["sql_attributes"]),
-        "artifacts": {
-            str(preview_yaml_path.relative_to(ROOT_DIR)): _sha256_bytes(preview_bytes),
-            str(metadata_path.relative_to(ROOT_DIR)): _sha256_bytes(metadata_bytes),
-            str(analyses_path.relative_to(ROOT_DIR)): _sha256_bytes(analyses_bytes),
-        },
+        "artifacts": local_hashes,
     }
     receipt_path = ROOT_DIR / "ontology" / "provenance_receipt.json"
     receipt_path.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
@@ -76,14 +83,27 @@ def export_offline_preview(spec_path: Path) -> dict:
 
 def export_live(spec_path: Path, api_url: str, api_token: str, email: str, password: str) -> dict:
     pack = load_clinical_pack(spec_path)
+    errors = validate_pack_sql_syntax(pack)
+    if errors:
+        raise ValueError("Invalid SQL in clinical pack:\n" + "\n".join(errors))
+
+    local_hashes = _sync_local_pack_exports(pack)
     exports_dir = ROOT_DIR / "ontology" / "exports"
     exports_dir.mkdir(parents=True, exist_ok=True)
 
     headers = {"x-api-key": api_token} if api_token else {}
-    with httpx.Client(base_url=api_url, headers=headers, timeout=120.0) as client:
+    with httpx.Client(
+        base_url=api_url,
+        headers=headers,
+        timeout=120.0,
+        trust_env=not _is_local_url(api_url),
+    ) as client:
         if not api_token:
             sign_in_session(client, email, password)
 
+        # Note: Auto Ontology's ExportRequest validator enforces include_ontology=False
+        # for format="auto_ontology" (include_ontology=True applies only to format="ossie"
+        # ZIP bundles); native YAML already includes the full semantic_layer + data_layer.
         native_resp = client.post(
             "/api/model/export",
             json={"databases": [], "format": "auto_ontology", "include_ontology": False},
@@ -109,6 +129,7 @@ def export_live(spec_path: Path, api_url: str, api_token: str, email: str, passw
         "artifacts": {
             str(native_path.relative_to(ROOT_DIR)): _sha256_bytes(native_resp.content),
             str(ossie_path.relative_to(ROOT_DIR)): _sha256_bytes(ossie_resp.content),
+            **local_hashes,
         },
     }
     receipt_path = ROOT_DIR / "ontology" / "provenance_receipt.json"

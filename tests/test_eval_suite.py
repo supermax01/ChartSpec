@@ -11,6 +11,7 @@ import sqlglot
 from chartspec.eval.classify_silent_errors import (
     analyze_three_arms,
     diagnose_silent_error,
+    failure_code_of,
     render_markdown_report,
 )
 
@@ -143,3 +144,12 @@ def test_analyze_three_arms_and_markdown_report(tmp_path: Path):
     md = render_markdown_report(summary)
     assert "Arm 2: Certified Clinical Ontology" in md
     assert "missing_unit_filter_mixing_ml_and_mg" in md
+
+
+def test_failure_code_of_handles_nemo_gym_failure_reason_and_kind():
+    assert failure_code_of({"failure_kind": None, "failure_reason": "none"}) == ""
+    assert failure_code_of({"failure_kind": None, "failure_reason": "no_model_output"}) == (
+        "no_model_output"
+    )
+    assert failure_code_of({"failure_kind": "unknown_error"}) == "unknown_error"
+    assert failure_code_of({"failure_code": "no_model_output"}) == "no_model_output"

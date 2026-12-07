@@ -45,7 +45,7 @@
     "question_id": 8,
     "category": "cryptic_lookup",
     "difficulty": "moderate",
-    "trap_summary": "microbiologyevents positive organism culture filtering"
+    "trap_summary": "microbiologyevents positive organism isolate grain filtering"
   },
   {
     "question_id": 9,
@@ -87,7 +87,7 @@
     "question_id": 15,
     "category": "cryptic_lookup",
     "difficulty": "hard",
-    "trap_summary": "d_labitems Lactate > 4.0 mmol/L ICU mortality rate"
+    "trap_summary": "d_labitems Lactate > 4.0 mmol/L ICU admission mortality rate without stay fan-out"
   },
   {
     "question_id": 16,
@@ -159,7 +159,7 @@
     "question_id": 27,
     "category": "unit_normalization",
     "difficulty": "hard",
-    "trap_summary": "First-24h urine output normalized by Admission Weight (mL/kg/hr)"
+    "trap_summary": "First-24h true urine output normalized by Admission Weight (mL/kg/hr)"
   },
   {
     "question_id": 28,
@@ -333,7 +333,7 @@
     "question_id": 56,
     "category": "clinical_logic",
     "difficulty": "hard",
-    "trap_summary": "Sepsis ICU stays with first-24h net fluid balance and 28-day mortality"
+    "trap_summary": "ICD-coded Sepsis ICU stays with first-24h net fluid balance and 28-day mortality"
   },
   {
     "question_id": 57,
@@ -387,7 +387,7 @@
     "question_id": 65,
     "category": "cross_schema_fhir",
     "difficulty": "moderate",
-    "trap_summary": "ED arrival mode (AMBULANCE vs WALK IN) linked to ICU admissions"
+    "trap_summary": "ED arrival mode (AMBULANCE vs WALK IN) linked to ICU admissions at stay_id grain"
   },
   {
     "question_id": 66,

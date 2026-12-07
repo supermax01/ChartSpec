@@ -58,7 +58,13 @@ def is_correct_rollout(record: dict[str, Any]) -> bool:
 
 
 def failure_code_of(record: dict[str, Any]) -> str:
-    return str(record.get("failure_code") or record.get("error_code") or "").strip()
+    for key in ("failure_reason", "failure_kind", "failure_code", "error_code"):
+        val = record.get(key)
+        if val is not None:
+            s = str(val).strip()
+            if s and s.lower() != "none":
+                return s
+    return ""
 
 
 def load_rollouts_by_qid(path: Path) -> dict[int, dict[str, Any]]:

@@ -1,6 +1,6 @@
 {
-  "mimiciv_hosp.patients": {
-    "description": "[Patient | Grain: 1 row per subject_id] De-identified patient master table. Join key is subject_id. Warning: joining directly to admissions or icustays fans out 1-to-many (48 patients have multiple admissions; 26 have multiple ICU stays). Patient-level mortality must anchor on first ICU stay or distinct subject_id.",
+  "patients": {
+    "description": "[Patient | Schema: mimiciv_hosp.patients | Grain: 1 row per subject_id] De-identified patient master table. Join key is subject_id. Warning: joining directly to admissions or icustays fans out 1-to-many (48 patients have multiple admissions; 26 have multiple ICU stays). Patient-level mortality must anchor on first ICU stay or distinct subject_id. Synonyms: patient, subject, demographics, mortality anchor.",
     "columns": [
       {
         "name": "subject_id",
@@ -35,8 +35,8 @@
       }
     ]
   },
-  "mimiciv_hosp.admissions": {
-    "description": "[Hospital Admission | Grain: 1 row per hadm_id] Inpatient hospital admissions (275 admissions across 100 patients). Join key is hadm_id. Contains hospital_expire_flag (1 = died during this admission), admittime, dischtime, deathtime, admission_type, and discharge_location.",
+  "admissions": {
+    "description": "[Hospital Admission | Schema: mimiciv_hosp.admissions | Grain: 1 row per hadm_id] Inpatient hospital admissions (275 admissions across 100 patients). Join key is hadm_id. Contains hospital_expire_flag (1 = died during this admission), admittime, dischtime, deathtime, admission_type, and discharge_location. Synonyms: admission, hospitalization, inpatient encounter, hadm.",
     "columns": [
       {
         "name": "hadm_id",
@@ -64,8 +64,8 @@
       }
     ]
   },
-  "mimiciv_hosp.diagnoses_icd": {
-    "description": "[ICD Diagnosis Event | Grain: many rows per hadm_id (1 row per hadm_id + seq_num)] Coded ICD-9 and ICD-10 billing diagnoses per hospital admission. Always join to d_icd_diagnoses on BOTH (icd_code, icd_version). Do not join directly to icustays without aggregating by hadm_id or filtering DISTINCT hadm_id, or ICU metrics will fan out.",
+  "diagnoses_icd": {
+    "description": "[ICD Diagnosis Event | Schema: mimiciv_hosp.diagnoses_icd | Grain: many rows per hadm_id (1 row per hadm_id + seq_num)] Coded ICD-9 and ICD-10 billing diagnoses per hospital admission. Always join to d_icd_diagnoses on BOTH (icd_code, icd_version). Do not join directly to icustays without aggregating by hadm_id or filtering DISTINCT hadm_id, or ICU metrics will fan out. Synonyms: diagnosis, icd code, comorbidity, sepsis diagnosis.",
     "columns": [
       {
         "name": "icd_code",
@@ -90,8 +90,8 @@
       }
     ]
   },
-  "mimiciv_hosp.d_icd_diagnoses": {
-    "description": "[ICD Diagnosis Dictionary | Grain: 1 row per (icd_code, icd_version)] Reference dictionary mapping (icd_code, icd_version) to human-readable long_title. Contains both ICD-9 and ICD-10 diagnoses; search long_title case-insensitively with ILIKE.",
+  "d_icd_diagnoses": {
+    "description": "[ICD Diagnosis Dictionary | Schema: mimiciv_hosp.d_icd_diagnoses | Grain: 1 row per (icd_code, icd_version)] Reference dictionary mapping (icd_code, icd_version) to human-readable long_title. Contains both ICD-9 and ICD-10 diagnoses; search long_title case-insensitively with ILIKE. Synonyms: diagnosis dictionary, icd lookup, diagnosis description.",
     "columns": [
       {
         "name": "long_title",
@@ -103,8 +103,8 @@
       }
     ]
   },
-  "mimiciv_hosp.labevents": {
-    "description": "[Laboratory Event | Grain: many rows per subject_id / hadm_id (high-volume event table)] Hospital and outpatient laboratory measurements (107,727 rows). Join itemid to d_labitems (NOT d_items!). Warning: hadm_id can be NULL for outpatient/pre-admission labs, so time-windowed ICU joins (e.g., 7-day KDIGO baseline creatinine) must join on subject_id plus charttime bounds. Multiple itemids can share a label across fluids (e.g., Blood vs Urine Glucose), so always check d_labitems.fluid = 'Blood' when querying serum/blood labs.",
+  "labevents": {
+    "description": "[Laboratory Event | Schema: mimiciv_hosp.labevents | Grain: many rows per subject_id / hadm_id (high-volume event table)] Hospital and outpatient laboratory measurements (107,727 rows). Join itemid to d_labitems (NOT d_items!). Warning: hadm_id can be NULL for outpatient/pre-admission labs, so time-windowed ICU joins (e.g., 7-day KDIGO baseline creatinine) must join on subject_id plus charttime bounds. Multiple itemids can share a label across fluids (e.g., Blood vs Urine Glucose), so always check d_labitems.fluid = 'Blood' when querying serum/blood labs. Synonyms: lab result, lab value, blood test, creatinine, lactate.",
     "columns": [
       {
         "name": "itemid",
@@ -137,8 +137,8 @@
       }
     ]
   },
-  "mimiciv_hosp.d_labitems": {
-    "description": "[Lab Item Dictionary | Grain: 1 row per itemid] Lookup dictionary for labevents. Always filter fluid = 'Blood' when distinguishing blood labs (e.g., Blood Glucose 50931/50809) from Urine Glucose (51478).",
+  "d_labitems": {
+    "description": "[Lab Item Dictionary | Schema: mimiciv_hosp.d_labitems | Grain: 1 row per itemid] Lookup dictionary for labevents. Always filter fluid = 'Blood' when distinguishing blood labs (e.g., Blood Glucose 50931/50809) from Urine Glucose (51478). Synonyms: lab dictionary, lab test codes, d_labitems.",
     "columns": [
       {
         "name": "itemid",
@@ -167,9 +167,21 @@
       }
     ]
   },
-  "mimiciv_hosp.microbiologyevents": {
-    "description": "[Microbiology Culture Event | Grain: many rows per hadm_id / micro_specimen_id] Microbiology specimen cultures, isolated organisms (org_name), and antibiotic susceptibility tests (ab_name, interpretation). Positive organism cultures have org_name IS NOT NULL.",
+  "microbiologyevents": {
+    "description": "[Microbiology Culture Event | Schema: mimiciv_hosp.microbiologyevents | Grain: many susceptibility rows per isolate (1 isolate per DISTINCT (micro_specimen_id, isolate_num))] Microbiology specimen cultures, isolated organisms (org_name), and antibiotic susceptibility tests (ab_name, interpretation). Positive organism cultures have org_name IS NOT NULL. CRITICAL GRAIN RULE: a single isolated organism fans out across multiple antibiotic susceptibility rows, so isolate counts MUST use COUNT(DISTINCT (micro_specimen_id, isolate_num)) rather than COUNT(*). Synonyms: culture, microbiology, organism, blood culture, susceptibility.",
     "columns": [
+      {
+        "name": "micro_specimen_id",
+        "description": "Unique specimen identifier; combine with isolate_num to identify distinct isolates."
+      },
+      {
+        "name": "isolate_num",
+        "description": "Isolate sequence number within micro_specimen_id.",
+        "value_examples": [
+          "1",
+          "2"
+        ]
+      },
       {
         "name": "spec_type_desc",
         "description": "Specimen type (e.g., BLOOD CULTURE, URINE, SPUTUM).",
@@ -197,8 +209,8 @@
       }
     ]
   },
-  "mimiciv_hosp.prescriptions": {
-    "description": "[Medication Prescription | Grain: many rows per hadm_id] Inpatient medication orders per admission (drug, drug_type, starttime, stoptime, route, dose_val_rx, dose_unit_rx). Join key is hadm_id. Aggregate before joining to icustays.",
+  "prescriptions": {
+    "description": "[Medication Prescription | Schema: mimiciv_hosp.prescriptions | Grain: many rows per hadm_id] Inpatient medication orders per admission (drug, drug_type, starttime, stoptime, route, dose_val_rx, dose_unit_rx). Join key is hadm_id. Aggregate before joining to icustays. Synonyms: prescription, medication order, inpatient drug, antibiotic order.",
     "columns": [
       {
         "name": "drug",
@@ -218,8 +230,8 @@
       }
     ]
   },
-  "mimiciv_hosp.transfers": {
-    "description": "[Hospital Transfer | Grain: 1 row per transfer_id] Patient bed/ward movements across emergency department, hospital wards, and ICUs (eventtype: ED, admit, transfer, discharge; careunit).",
+  "transfers": {
+    "description": "[Hospital Transfer | Schema: mimiciv_hosp.transfers | Grain: 1 row per transfer_id] Patient bed/ward movements across emergency department, hospital wards, and ICUs (eventtype: ED, admit, transfer, discharge; careunit). Synonyms: transfer, care unit movement, bed transfer.",
     "columns": [
       {
         "name": "eventtype",
@@ -237,8 +249,8 @@
       }
     ]
   },
-  "mimiciv_icu.icustays": {
-    "description": "[ICU Stay | Grain: 1 row per stay_id (140 ICU stays across 100 patients)] Core ICU stay episode table (1 row per stay_id). Join key is stay_id (and hadm_id to admissions, subject_id to patients). Warning: 26 patients have >1 ICU stay and 9 admissions have >1 ICU stay. Always pre-aggregate child tables (chartevents, inputevents, outputevents, procedureevents) at stay_id grain before joining across multiple child tables.",
+  "icustays": {
+    "description": "[ICU Stay | Schema: mimiciv_icu.icustays | Grain: 1 row per stay_id (140 ICU stays across 100 patients)] Core ICU stay episode table (1 row per stay_id). Join key is stay_id (and hadm_id to admissions, subject_id to patients). Warning: 26 patients have >1 ICU stay and 9 admissions have >1 ICU stay. Always pre-aggregate child tables (chartevents, inputevents, outputevents, procedureevents) at stay_id grain before joining across multiple child tables. Synonyms: icu stay, intensive care episode, stay, icustay.",
     "columns": [
       {
         "name": "stay_id",
@@ -266,8 +278,8 @@
       }
     ]
   },
-  "mimiciv_icu.chartevents": {
-    "description": "[ICU Charted Event | Grain: many rows per stay_id (668,862 rows)] High-frequency ICU bedside vitals, GCS scores, and weights. Join itemid to mimiciv_icu.d_items(itemid). Key itemids: 220045 Heart Rate, 220277 SpO2, 220179 NIBP Systolic, 220181 NIBP Mean, 220050 ABP Systolic, 220052 ABP Mean, 226512 Admission Weight (Kg), 224639 Daily Weight.",
+  "chartevents": {
+    "description": "[ICU Charted Event | Schema: mimiciv_icu.chartevents | Grain: many rows per stay_id (668,862 rows)] High-frequency ICU bedside vitals, GCS scores, and weights. Join itemid to mimiciv_icu.d_items(itemid). Key itemids: 220045 Heart Rate, 220277 SpO2, 220179 NIBP Systolic, 220181 NIBP Mean, 220050 ABP Systolic, 220052 ABP Mean, 226512 Admission Weight (Kg), 224639 Daily Weight. Synonyms: chart event, bedside vital, icu vitals, admission weight, gcs.",
     "columns": [
       {
         "name": "itemid",
@@ -284,8 +296,8 @@
       }
     ]
   },
-  "mimiciv_icu.inputevents": {
-    "description": "[ICU Fluid & Medication Input | Grain: many rows per stay_id (20,404 rows)] Continuous infusions, IV fluids, boluses, and vasopressors in the ICU. CRITICAL UNIT WARNINGS: (1) amountuom mixes 9 units ('ml', 'mg', 'dose', 'units', 'mcg', 'grams', 'mEq', 'mEq.', 'mmol') \u2014 ALWAYS filter LOWER(amountuom) = 'ml' before summing fluid intake! (2) Vasopressin (222315) rateuom is 'units/hour', whereas Norepinephrine (221906), Epinephrine (221289), Phenylephrine (221749), and Dopamine (221662) use 'mcg/kg/min'.",
+  "inputevents": {
+    "description": "[ICU Fluid & Medication Input | Schema: mimiciv_icu.inputevents | Grain: many rows per stay_id (20,404 rows)] Continuous infusions, IV fluids, boluses, and vasopressors in the ICU. CRITICAL UNIT WARNINGS: (1) amountuom mixes 9 units ('ml', 'mg', 'dose', 'units', 'mcg', 'grams', 'mEq', 'mEq.', 'mmol') \u2014 ALWAYS filter LOWER(amountuom) = 'ml' before summing fluid intake! (2) Vasopressin (222315) rateuom is 'units/hour', whereas Norepinephrine (221906), Epinephrine (221289), Phenylephrine (221749), and Dopamine (221662) use 'mcg/kg/min'. Synonyms: infusion, iv fluid, vasopressor, intake, medication drip.",
     "columns": [
       {
         "name": "itemid",
@@ -331,9 +343,19 @@
       }
     ]
   },
-  "mimiciv_icu.outputevents": {
-    "description": "[ICU Fluid Output | Grain: many rows per stay_id (9,362 rows)] ICU fluid outputs (urine output, drains, ultrafiltration). All demo rows are measured in 'ml' (valueuom = 'ml'). Pre-aggregate SUM(value) by stay_id before joining to inputevents to avoid M:N Cartesian row explosion.",
+  "outputevents": {
+    "description": "[ICU Fluid Output | Schema: mimiciv_icu.outputevents | Grain: many rows per stay_id (9,362 rows)] ICU fluid outputs (urine output, chest/surgical drains, gastric residuals, GU irrigant). All demo rows are measured in 'ml' (LOWER(valueuom) = 'ml'). Pre-aggregate by stay_id before joining to inputevents to avoid M:N Cartesian row explosion. IMPORTANT: total fluid output sums all mL rows, whereas true urine output (oliguria / mL/kg/hr) MUST filter to canonical MIT-LCP urine itemids (226559, 226560, 226561, 226584, 226563, 226564, 226565, 226567, 226557, 226558, 227488, 227489) subtracting GU irrigant 227488, via LEFT JOIN from icustays with COALESCE(..., 0) so anuric stays are retained. Synonyms: output, urine output, fluid output, drain output.",
     "columns": [
+      {
+        "name": "itemid",
+        "description": "Output item code referencing mimiciv_icu.d_items(itemid) (226559 Foley, 226560 Void, 227488 GU Irrigant In).",
+        "value_examples": [
+          "226559",
+          "226560",
+          "227488",
+          "227489"
+        ]
+      },
       {
         "name": "value",
         "description": "Output volume in mL."
@@ -347,8 +369,8 @@
       }
     ]
   },
-  "mimiciv_icu.procedureevents": {
-    "description": "[ICU Procedure Event | Grain: many rows per stay_id (1,468 rows)] Start/end timed ICU procedures such as Invasive Ventilation (itemid 225792, 60 stays), Intubation (224385, 15 stays), and Non-invasive Ventilation (225794, 8 stays). Join itemid to mimiciv_icu.d_items(itemid). Duration in hours is EXTRACT(EPOCH FROM (endtime - starttime))/3600.0.",
+  "procedureevents": {
+    "description": "[ICU Procedure Event | Schema: mimiciv_icu.procedureevents | Grain: many rows per stay_id (1,468 rows)] Start/end timed ICU procedures such as Invasive Ventilation (itemid 225792, 60 stays), Intubation (224385, 15 stays), and Non-invasive Ventilation (225794, 8 stays). Join itemid to mimiciv_icu.d_items(itemid). Duration in hours is EXTRACT(EPOCH FROM (endtime - starttime))/3600.0. Synonyms: icu procedure, ventilation, intubation, line placement.",
     "columns": [
       {
         "name": "itemid",
@@ -369,8 +391,8 @@
       }
     ]
   },
-  "mimiciv_icu.d_items": {
-    "description": "[ICU Item Dictionary | Grain: 1 row per itemid] Master dictionary for all mimiciv_icu event tables (chartevents, inputevents, outputevents, procedureevents, datetimeevents, ingredientevents). Do NOT use d_items for hosp.labevents (which uses mimiciv_hosp.d_labitems).",
+  "d_items": {
+    "description": "[ICU Item Dictionary | Schema: mimiciv_icu.d_items | Grain: 1 row per itemid] Master dictionary for all mimiciv_icu event tables (chartevents, inputevents, outputevents, procedureevents, datetimeevents, ingredientevents). Do NOT use d_items for hosp.labevents (which uses mimiciv_hosp.d_labitems). Synonyms: icu item dictionary, itemid lookup, d_items.",
     "columns": [
       {
         "name": "itemid",
@@ -396,8 +418,8 @@
       }
     ]
   },
-  "fhir_r4.fhir_patient": {
-    "description": "[FHIR Patient | Grain: 1 row per fhir_id (1:1 with mimiciv_hosp.patients via mimic_subject_id)] Flattened FHIR R4 Patient resource (100 rows) carrying US Core race, ethnicity, birth_sex, and marital_status extensions. Bridges cleanly to MIMIC relational tables via mimic_subject_id = mimiciv_hosp.patients.subject_id.",
+  "fhir_patient": {
+    "description": "[FHIR Patient | Schema: fhir_r4.fhir_patient | Grain: 1 row per fhir_id (1:1 with mimiciv_hosp.patients via mimic_subject_id)] Flattened FHIR R4 Patient resource (100 rows) carrying US Core race, ethnicity, birth_sex, and marital_status extensions. Bridges cleanly to MIMIC relational tables via mimic_subject_id = mimiciv_hosp.patients.subject_id. Synonyms: fhir patient, us core race, us core ethnicity, patient resource.",
     "columns": [
       {
         "name": "fhir_id",
@@ -417,8 +439,8 @@
       }
     ]
   },
-  "fhir_r4.fhir_encounter": {
-    "description": "[FHIR Hospital Encounter | Grain: 1 row per fhir_id (275 rows, 1:1 with mimiciv_hosp.admissions via mimic_hadm_id)] Flattened FHIR R4 hospital Encounter bridged to mimiciv_hosp.admissions via mimic_hadm_id and parent of both fhir_encounter_ed and fhir_encounter_icu via part_of_encounter_fhir_id.",
+  "fhir_encounter": {
+    "description": "[FHIR Hospital Encounter | Schema: fhir_r4.fhir_encounter | Grain: 1 row per fhir_id (275 rows, 1:1 with mimiciv_hosp.admissions via mimic_hadm_id)] Flattened FHIR R4 hospital Encounter bridged to mimiciv_hosp.admissions via mimic_hadm_id and parent of both fhir_encounter_ed and fhir_encounter_icu via part_of_encounter_fhir_id. Synonyms: fhir encounter, fhir admission, encounter bridge.",
     "columns": [
       {
         "name": "fhir_id",
@@ -430,12 +452,12 @@
       }
     ]
   },
-  "fhir_r4.fhir_encounter_ed": {
-    "description": "[FHIR Emergency Department Encounter | Grain: 1 row per fhir_id (222 ED visits)] Flattened FHIR R4 ED visit resource (MimicEncounterED) with arrival admit_source ('AMBULANCE', 'WALK IN', 'OTHER', 'UNKNOWN') and discharge_disposition ('ADMITTED', 'HOME', etc.). Join part_of_encounter_fhir_id = fhir_encounter.fhir_id to link ED visits to inpatient admissions and ICU stays.",
+  "fhir_encounter_ed": {
+    "description": "[FHIR Emergency Department Encounter | Schema: fhir_r4.fhir_encounter_ed | Grain: 1 row per fhir_id (222 ED visits; N:1 to fhir_encounter)] Flattened FHIR R4 ED visit resource (MimicEncounterED) with arrival admit_source ('AMBULANCE', 'WALK IN', 'OTHER', 'UNKNOWN') and discharge_disposition ('ADMITTED', 'HOME', etc.). CRITICAL FAN-OUT WARNING: a single hospital encounter (fhir_encounter / hadm_id) can link to multiple ED visits via part_of_encounter_fhir_id (e.g. an earlier 'HOME' ED visit plus the admitting 'ADMITTED' ED visit). Always resolve 1 admitting ED visit per hadm_id using DISTINCT ON (fe.mimic_hadm_id) ordered by (fed.discharge_disposition = 'ADMITTED') DESC, fed.period_start DESC, fed.fhir_id ASC (see ed_admitting_encounter_to_icu_bridge) before joining to mimiciv_icu.icustays. Synonyms: ed visit, emergency department, triage encounter, ambulance arrival.",
     "columns": [
       {
         "name": "part_of_encounter_fhir_id",
-        "description": "Links ED visit to fhir_r4.fhir_encounter(fhir_id)."
+        "description": "Links ED visit (N:1) to fhir_r4.fhir_encounter(fhir_id); deduplicate per hadm_id when bridging to icustays."
       },
       {
         "name": "admit_source",
@@ -455,8 +477,8 @@
       }
     ]
   },
-  "fhir_r4.fhir_encounter_icu": {
-    "description": "[FHIR ICU Encounter | Grain: 1 row per fhir_id (140 rows, 1:1 with mimiciv_icu.icustays via mimic_stay_id)] Flattened FHIR R4 ICU Encounter bridged directly to mimiciv_icu.icustays via mimic_stay_id.",
+  "fhir_encounter_icu": {
+    "description": "[FHIR ICU Encounter | Schema: fhir_r4.fhir_encounter_icu | Grain: 1 row per fhir_id (140 rows, 1:1 with mimiciv_icu.icustays via mimic_stay_id)] Flattened FHIR R4 ICU Encounter bridged directly to mimiciv_icu.icustays via mimic_stay_id. Synonyms: fhir icu encounter, icu fhir bridge.",
     "columns": [
       {
         "name": "mimic_stay_id",
@@ -464,8 +486,8 @@
       }
     ]
   },
-  "fhir_r4.fhir_observation_vitals_ed": {
-    "description": "[FHIR ED Vital Signs Observation | Grain: 1 row per obs_row_id (7,560 flattened LOINC observations)] Flattened FHIR R4 ED vital signs (MimicObservationVitalSignsED) with Blood Pressure panels (85354-9) exploded into LOINC 8480-6 (Systolic BP, mm[Hg]) and 8462-4 (Diastolic BP, mm[Hg]), alongside 8867-4 (Heart rate), 9279-1 (Respiratory rate), 2708-6 (SpO2 %), and 8310-5 (Body temperature F). Warning: some rows have NULL unit or non-positive values; filter value_num IS NOT NULL AND value_num > 0 when computing ratios like Shock Index.",
+  "fhir_observation_vitals_ed": {
+    "description": "[FHIR ED Vital Signs Observation | Schema: fhir_r4.fhir_observation_vitals_ed | Grain: 1 row per obs_row_id (7,560 flattened LOINC observations)] Flattened FHIR R4 ED vital signs (MimicObservationVitalSignsED) with Blood Pressure panels (85354-9) exploded into LOINC 8480-6 (Systolic BP, mm[Hg]) and 8462-4 (Diastolic BP, mm[Hg]), alongside 8867-4 (Heart rate), 9279-1 (Respiratory rate), 2708-6 (SpO2 %), and 8310-5 (Body temperature F). Warning: some rows have NULL unit or non-positive values; filter value_num IS NOT NULL AND value_num > 0 when computing ratios like Shock Index. Synonyms: ed vitals, triage vital signs, loinc vitals, shock index vitals.",
     "columns": [
       {
         "name": "loinc_code",
@@ -486,8 +508,8 @@
       }
     ]
   },
-  "fhir_r4.fhir_condition": {
-    "description": "[FHIR Condition | Grain: 1 row per fhir_id (5,051 conditions across inpatient + ED)] Flattened FHIR R4 Condition resources combining inpatient diagnoses (source_profile = 'MimicCondition') and ED diagnoses (source_profile = 'MimicConditionED'). Join encounter_fhir_id to fhir_encounter(fhir_id) or fhir_encounter_ed(fhir_id).",
+  "fhir_condition": {
+    "description": "[FHIR Condition | Schema: fhir_r4.fhir_condition | Grain: 1 row per fhir_id (5,051 conditions across inpatient + ED)] Flattened FHIR R4 Condition resources combining inpatient diagnoses (source_profile = 'MimicCondition') and ED diagnoses (source_profile = 'MimicConditionED'). Join encounter_fhir_id to fhir_encounter(fhir_id) or fhir_encounter_ed(fhir_id). Synonyms: fhir condition, ed diagnosis, fhir icd code.",
     "columns": [
       {
         "name": "source_profile",
@@ -503,8 +525,8 @@
       }
     ]
   },
-  "fhir_r4.fhir_med_admin_icu": {
-    "description": "[FHIR ICU Medication Administration | Grain: 1 row per fhir_id (20,404 ICU medication events)] Flattened FHIR R4 MedicationAdministration resources for ICU infusions and boluses. Bridges to fhir_encounter_icu via encounter_fhir_id and carries mimic_itemid, dose_value, dose_unit, rate_value, rate_unit, and method ('Bolus', 'Continuous IV').",
+  "fhir_med_admin_icu": {
+    "description": "[FHIR ICU Medication Administration | Schema: fhir_r4.fhir_med_admin_icu | Grain: 1 row per fhir_id (20,404 ICU medication events)] Flattened FHIR R4 MedicationAdministration resources for ICU infusions and boluses. Bridges to fhir_encounter_icu via encounter_fhir_id and carries mimic_itemid, dose_value, dose_unit, rate_value, rate_unit, and method ('Bolus', 'Continuous IV'). Synonyms: fhir medication, fhir icu drip, med admin.",
     "columns": [
       {
         "name": "mimic_itemid",

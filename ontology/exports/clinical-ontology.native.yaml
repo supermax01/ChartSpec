@@ -9,7 +9,12 @@ data_layer:
       tables:
       - id: c3b0552d-3b21-4912-b965-159e9d59abf6
         name: fhir_condition
-        description: ''
+        description: '[Grain: 1 row per fhir_id (5,051 conditions across inpatient
+          + ED)] Flattened FHIR R4 Condition resources combining inpatient diagnoses
+          (source_profile = ''MimicCondition'') and ED diagnoses (source_profile =
+          ''MimicConditionED''). Join encounter_fhir_id to fhir_encounter(fhir_id)
+          or fhir_encounter_ed(fhir_id). Synonyms: fhir condition, ed diagnosis, fhir
+          icd code.'
         pk:
         - fhir_id
         type: base table
@@ -38,8 +43,7 @@ data_layer:
           is_unique: false
         - id: 13c9b6de-c526-438c-a370-3f5ff461925d
           name: code
-          description: Diagnosis code (ICD-9 or ICD-10) assigned to the condition,
-            such as 4019 or Z794.
+          description: ICD diagnosis code.
           type: text
           sample_values:
           - '4019'
@@ -77,9 +81,8 @@ data_layer:
           is_unique: false
         - id: f9211bfd-d5bb-400e-9b43-b8e5be983baf
           name: source_profile
-          description: MIMIC FHIR profile the condition originated from, distinguishing
-            general conditions (MimicCondition) from emergency department conditions
-            (MimicConditionED).
+          description: Profile origin ('MimicCondition' for inpatient, 'MimicConditionED'
+            for ED).
           type: text
           sample_values:
           - MimicCondition
@@ -88,14 +91,18 @@ data_layer:
           is_unique: false
       - id: 340895e4-7421-494e-82e3-c46b96f8d877
         name: fhir_encounter
-        description: ''
+        description: '[Grain: 1 row per fhir_id (275 rows, 1:1 with mimiciv_hosp.admissions
+          via mimic_hadm_id)] Flattened FHIR R4 hospital Encounter bridged to mimiciv_hosp.admissions
+          via mimic_hadm_id and parent of both fhir_encounter_ed and fhir_encounter_icu
+          via part_of_encounter_fhir_id. Synonyms: fhir encounter, fhir admission,
+          encounter bridge.'
         pk:
         - fhir_id
         type: base table
         columns:
         - id: 5f34224f-1bf4-4b8f-8e26-717fd5834144
           name: fhir_id
-          description: Unique FHIR resource identifier (UUID) for the encounter record.
+          description: FHIR Encounter UUID primary key.
           type: text
           sample_values: []
           is_nullable: false
@@ -195,7 +202,17 @@ data_layer:
           is_unique: true
       - id: 4d858e62-4c57-4d76-a5e4-e84231a6c2b2
         name: fhir_encounter_ed
-        description: ''
+        description: '[Grain: 1 row per fhir_id (222 ED visits; N:1 to fhir_encounter)]
+          Flattened FHIR R4 ED visit resource (MimicEncounterED) with arrival admit_source
+          (''AMBULANCE'', ''WALK IN'', ''OTHER'', ''UNKNOWN'') and discharge_disposition
+          (''ADMITTED'', ''HOME'', etc.). CRITICAL FAN-OUT WARNING: a single hospital
+          encounter (fhir_encounter / hadm_id) can link to multiple ED visits via
+          part_of_encounter_fhir_id (e.g. an earlier ''HOME'' ED visit plus the admitting
+          ''ADMITTED'' ED visit). Always resolve 1 admitting ED visit per hadm_id
+          using DISTINCT ON (fe.mimic_hadm_id) ordered by (fed.discharge_disposition
+          = ''ADMITTED'') DESC, fed.period_start DESC, fed.fhir_id ASC (see ed_admitting_encounter_to_icu_bridge)
+          before joining to mimiciv_icu.icustays. Synonyms: ed visit, emergency department,
+          triage encounter, ambulance arrival.'
         pk:
         - fhir_id
         type: base table
@@ -237,27 +254,20 @@ data_layer:
           is_unique: true
         - id: e304c980-31a8-401e-989f-915dafb76e1c
           name: admit_source
-          description: How the patient arrived at or was admitted to the emergency
-            department, such as ambulance or walk-in.
+          description: ED arrival mode ('AMBULANCE', 'WALK IN', 'OTHER', 'UNKNOWN').
           type: text
           sample_values:
           - AMBULANCE
           - WALK IN
-          - UNKNOWN
-          - OTHER
           is_nullable: true
           is_unique: false
         - id: d9b29975-b2ff-4275-ba88-fc5a980352c1
           name: discharge_disposition
-          description: Outcome of the ED visit describing where the patient went upon
-            discharge, such as admitted, home, or transfer.
+          description: ED disposition ('ADMITTED', 'HOME', etc.).
           type: text
           sample_values:
           - ADMITTED
           - HOME
-          - TRANSFER
-          - LEFT AGAINST MEDICAL ADVICE
-          - OTHER
           is_nullable: true
           is_unique: false
         - id: ca1ae431-eeb6-419f-b726-6d7aeff6ce9f
@@ -276,7 +286,10 @@ data_layer:
           is_unique: true
       - id: 87cfd1aa-15a9-42bc-a579-c3970efba237
         name: fhir_encounter_icu
-        description: ''
+        description: '[Grain: 1 row per fhir_id (140 rows, 1:1 with mimiciv_icu.icustays
+          via mimic_stay_id)] Flattened FHIR R4 ICU Encounter bridged directly to
+          mimiciv_icu.icustays via mimic_stay_id. Synonyms: fhir icu encounter, icu
+          fhir bridge.'
         pk:
         - fhir_id
         type: base table
@@ -333,7 +346,11 @@ data_layer:
           is_unique: true
       - id: e1bd0e5e-998f-4fdf-b1dd-b727d3fbe484
         name: fhir_med_admin_icu
-        description: ''
+        description: '[Grain: 1 row per fhir_id (20,404 ICU medication events)] Flattened
+          FHIR R4 MedicationAdministration resources for ICU infusions and boluses.
+          Bridges to fhir_encounter_icu via encounter_fhir_id and carries mimic_itemid,
+          dose_value, dose_unit, rate_value, rate_unit, and method (''Bolus'', ''Continuous
+          IV''). Synonyms: fhir medication, fhir icu drip, med admin.'
         pk:
         - fhir_id
         type: base table
@@ -362,8 +379,7 @@ data_layer:
           is_unique: false
         - id: 51798a97-3849-49d1-816c-f5b511fe85d2
           name: mimic_itemid
-          description: Numeric identifier of an item (such as a charted measurement,
-            medication, or procedure) in the MIMIC clinical database's item dictionary.
+          description: MIMIC-IV d_items itemid encoded in FHIR MedicationCodeableConcept.
           type: integer
           sample_values:
           - 225158
@@ -452,8 +468,7 @@ data_layer:
           is_unique: false
         - id: 4c0ddce2-7eaa-4564-81b5-35579f2f58f7
           name: method
-          description: Route or technique of administration, such as continuous infusion,
-            IV push, bolus, or non-IV.
+          description: Administration method ('Bolus', 'Continuous IV').
           type: text
           sample_values:
           - Continuous Med
@@ -479,7 +494,14 @@ data_layer:
           is_unique: false
       - id: 0c1e9b69-328a-413c-a915-30279f45a5f3
         name: fhir_observation_vitals_ed
-        description: ''
+        description: '[Grain: 1 row per obs_row_id (7,560 flattened LOINC observations)]
+          Flattened FHIR R4 ED vital signs (MimicObservationVitalSignsED) with Blood
+          Pressure panels (85354-9) exploded into LOINC 8480-6 (Systolic BP, mm[Hg])
+          and 8462-4 (Diastolic BP, mm[Hg]), alongside 8867-4 (Heart rate), 9279-1
+          (Respiratory rate), 2708-6 (SpO2 %), and 8310-5 (Body temperature F). Warning:
+          some rows have NULL unit or non-positive values; filter value_num IS NOT
+          NULL AND value_num > 0 when computing ratios like Shock Index. Synonyms:
+          ed vitals, triage vital signs, loinc vitals, shock index vitals.'
         pk:
         - obs_row_id
         type: base table
@@ -516,15 +538,13 @@ data_layer:
           is_unique: false
         - id: 287b56ad-400d-4733-90f8-b1309203984f
           name: loinc_code
-          description: LOINC code identifying the type of vital sign or measurement
-            recorded (e.g., 8480-6 for systolic blood pressure).
+          description: LOINC vital code ('8867-4' HR, '8480-6' SBP, '8462-4' DBP,
+            '2708-6' SpO2, '9279-1' RR, '8310-5' Temp).
           type: text
           sample_values:
-          - 8480-6
-          - 8462-4
-          - 2708-6
-          - 9279-1
           - 8867-4
+          - 8480-6
+          - 2708-6
           is_nullable: true
           is_unique: false
         - id: f9adc30b-ced9-445f-9382-1d2b54523937
@@ -541,7 +561,7 @@ data_layer:
           is_unique: false
         - id: e475fd19-1655-44e1-beda-56e61326d57f
           name: value_num
-          description: Numeric result of the observation measurement.
+          description: Numeric ED vital sign measurement.
           type: double precision
           sample_values:
           - 18.0
@@ -582,14 +602,18 @@ data_layer:
           is_unique: false
       - id: 922197b6-0a3b-4b66-9cb9-fa4055a0ca4e
         name: fhir_patient
-        description: ''
+        description: '[Grain: 1 row per fhir_id (1:1 with mimiciv_hosp.patients via
+          mimic_subject_id)] Flattened FHIR R4 Patient resource (100 rows) carrying
+          US Core race, ethnicity, birth_sex, and marital_status extensions. Bridges
+          cleanly to MIMIC relational tables via mimic_subject_id = mimiciv_hosp.patients.subject_id.
+          Synonyms: fhir patient, us core race, us core ethnicity, patient resource.'
         pk:
         - fhir_id
         type: base table
         columns:
         - id: ef0686f4-ae46-4e8e-a7e0-e686a5393c90
           name: fhir_id
-          description: Unique FHIR resource identifier (UUID) for the patient record.
+          description: FHIR Patient UUID primary key.
           type: text
           sample_values: []
           is_nullable: false
@@ -624,14 +648,12 @@ data_layer:
           is_unique: true
         - id: 44e789dc-0add-4e6e-a5d3-983a1d30b825
           name: race
-          description: Patient's self-reported race category, including values for
-            unknown or asked but unknown.
+          description: US Core Race text ('White', 'Black or African American', 'unknown',
+            'asked but unknown').
           type: text
           sample_values:
           - White
-          - unknown
           - Black or African American
-          - asked but unknown
           is_nullable: true
           is_unique: false
         - id: 255a5147-e5de-4200-a548-b732f511913d
@@ -680,7 +702,11 @@ data_layer:
       tables:
       - id: 88738ef0-4fa4-4bb7-94db-499edc39270b
         name: admissions
-        description: ''
+        description: '[Grain: 1 row per hadm_id] Inpatient hospital admissions (275
+          admissions across 100 patients). Join key is hadm_id. Contains hospital_expire_flag
+          (1 = died during this admission), admittime, dischtime, deathtime, admission_type,
+          and discharge_location. Synonyms: admission, hospitalization, inpatient
+          encounter, hadm.'
         pk:
         - hadm_id
         type: base table
@@ -699,7 +725,7 @@ data_layer:
           is_unique: false
         - id: cb5849b7-7f81-4c95-9689-c953642cbe6d
           name: hadm_id
-          description: Unique identifier for a patient's hospital admission.
+          description: Unique hospital admission ID. Reconciles 1:1 with fhir_r4.fhir_encounter.mimic_hadm_id.
           type: integer
           sample_values:
           - 24181354
@@ -711,14 +737,14 @@ data_layer:
           is_unique: true
         - id: bf04b318-fa63-4269-b04b-ba04e454dd21
           name: admittime
-          description: Date and time the patient was admitted to the hospital.
+          description: Hospital admission timestamp.
           type: timestamp without time zone
           sample_values: []
           is_nullable: false
           is_unique: true
         - id: 271eeadd-76b3-4037-9202-705d0706ec40
           name: dischtime
-          description: Date and time the patient was discharged from the hospital.
+          description: Hospital discharge timestamp.
           type: timestamp without time zone
           sample_values: []
           is_nullable: true
@@ -841,8 +867,8 @@ data_layer:
           is_unique: true
         - id: db6e37e2-73c0-42b4-83d8-6cbe468e9856
           name: hospital_expire_flag
-          description: Indicator of whether the patient died during the hospital stay
-            (1) or not (0).
+          description: Binary inpatient mortality indicator (1 = in-hospital death,
+            0 = survived).
           type: smallint
           sample_values:
           - 0
@@ -901,7 +927,12 @@ data_layer:
           is_unique: true
       - id: 1f491c9c-f9f8-48a1-b09b-e26aeb205557
         name: diagnoses_icd
-        description: ''
+        description: '[Grain: many rows per hadm_id (1 row per hadm_id + seq_num)]
+          Coded ICD-9 and ICD-10 billing diagnoses per hospital admission. Always
+          join to d_icd_diagnoses on BOTH (icd_code, icd_version). Do not join directly
+          to icustays without aggregating by hadm_id or filtering DISTINCT hadm_id,
+          or ICU metrics will fan out. Synonyms: diagnosis, icd code, comorbidity,
+          sepsis diagnosis.'
         pk:
         - hadm_id
         - seq_num
@@ -933,8 +964,7 @@ data_layer:
           is_unique: false
         - id: 3ae5fff3-400b-47a0-ae31-3bc00ea3ee8a
           name: seq_num
-          description: Sequence number indicating the order in which the diagnosis
-            or procedure code is listed within a record or encounter.
+          description: Diagnosis priority rank within admission (1 = primary diagnosis).
           type: integer
           sample_values:
           - 3
@@ -946,22 +976,18 @@ data_layer:
           is_unique: false
         - id: f268e835-a4d5-4d76-950d-417230a9d0fc
           name: icd_code
-          description: International Classification of Diseases (ICD) diagnosis code,
-            stored as a fixed-width character string (e.g., 4019 for unspecified hypertension),
-            identifying a patient's diagnosed condition.
+          description: ICD-9 or ICD-10 diagnosis code (CHAR(7), may have trailing
+            spaces in comparisons; TRIM if matching literals).
           type: character
           sample_values:
-          - '4019   '
-          - '2724   '
-          - '42731  '
-          - '41401  '
-          - '3051   '
+          - '99592'
+          - A419
+          - R6520
           is_nullable: true
           is_unique: false
         - id: 52ac90fc-0820-4f16-8891-59655fc956bc
           name: icd_version
-          description: Version of the International Classification of Diseases coding
-            system (9 or 10) used for the associated code.
+          description: ICD version (9 or 10). Always include in join to d_icd_diagnoses.
           type: smallint
           sample_values:
           - 9
@@ -970,7 +996,10 @@ data_layer:
           is_unique: false
       - id: 71fa4caa-ceb5-4089-be1c-9720d50e2aab
         name: d_icd_diagnoses
-        description: ''
+        description: '[Grain: 1 row per (icd_code, icd_version)] Reference dictionary
+          mapping (icd_code, icd_version) to human-readable long_title. Contains both
+          ICD-9 and ICD-10 diagnoses; search long_title case-insensitively with ILIKE.
+          Synonyms: diagnosis dictionary, icd lookup, diagnosis description.'
         pk:
         - icd_code
         - icd_version
@@ -1001,10 +1030,12 @@ data_layer:
           is_unique: false
         - id: 792e0c57-4b11-4f8c-a04d-d40380acac4c
           name: long_title
-          description: The full descriptive name of the diagnosis associated with
-            the ICD code.
+          description: Full clinical diagnosis title (e.g., Sepsis, Septic shock,
+            Acute kidney failure).
           type: character varying
-          sample_values: []
+          sample_values:
+          - Severe sepsis
+          - Septic shock
           is_nullable: true
           is_unique: true
       - id: 8f2da27a-e310-4105-9774-f51dd4233535
@@ -1046,15 +1077,17 @@ data_layer:
           is_unique: true
       - id: 91f06ec4-5e2e-4ae6-b341-6c943a9cd6f3
         name: d_labitems
-        description: ''
+        description: '[Grain: 1 row per itemid] Lookup dictionary for labevents. Always
+          filter fluid = ''Blood'' when distinguishing blood labs (e.g., Blood Glucose
+          50931/50809) from Urine Glucose (51478). Synonyms: lab dictionary, lab test
+          codes, d_labitems.'
         pk:
         - itemid
         type: base table
         columns:
         - id: db8d439d-fc49-4176-bd75-87f4446c04d3
           name: itemid
-          description: Unique integer identifier for a laboratory test item, used
-            to reference the test in lab event records.
+          description: Unique lab test code.
           type: integer
           sample_values:
           - 50808
@@ -1066,28 +1099,21 @@ data_layer:
           is_unique: true
         - id: bb20cc02-51dc-4960-a091-491b4abba732
           name: label
-          description: Short name of the laboratory test or measurement, such as a
-            specimen type or analyte.
+          description: Lab test name (e.g., Creatinine, Lactate, Hemoglobin, Glucose).
           type: character varying
           sample_values:
-          - Voided Specimen
-          - Alpha-1
-          - Alpha-2
-          - Beta
-          - Clostrid
+          - Creatinine
+          - Lactate
+          - Hemoglobin
           is_nullable: true
           is_unique: false
         - id: 7b7e9ee3-6549-47c0-bc99-1617e694e2c4
           name: fluid
-          description: Type of body fluid or specimen on which the lab test is performed,
-            such as blood, urine, stool, or cerebrospinal fluid.
+          description: Specimen fluid (Blood, Urine, Other Body Fluid).
           type: character varying
           sample_values:
           - Blood
           - Urine
-          - Other Body Fluid
-          - Stool
-          - Cerebrospinal Fluid
           is_nullable: true
           is_unique: false
         - id: b8c127bb-ada6-4775-afaa-93e1015ee73e
@@ -1804,7 +1830,14 @@ data_layer:
           is_unique: false
       - id: fc7512eb-1f14-47fd-bcb8-653c0b4aa555
         name: labevents
-        description: ''
+        description: '[Grain: many rows per subject_id / hadm_id (high-volume event
+          table)] Hospital and outpatient laboratory measurements (107,727 rows).
+          Join itemid to d_labitems (NOT d_items!). Warning: hadm_id can be NULL for
+          outpatient/pre-admission labs, so time-windowed ICU joins (e.g., 7-day KDIGO
+          baseline creatinine) must join on subject_id plus charttime bounds. Multiple
+          itemids can share a label across fluids (e.g., Blood vs Urine Glucose),
+          so always check d_labitems.fluid = ''Blood'' when querying serum/blood labs.
+          Synonyms: lab result, lab value, blood test, creatinine, lactate.'
         pk:
         - labevent_id
         type: base table
@@ -1913,7 +1946,8 @@ data_layer:
           is_unique: false
         - id: f34f831d-a512-4d94-93db-1bc9b20781ce
           name: valuenum
-          description: Numeric form of the lab result value, where applicable.
+          description: Numeric lab measurement (DOUBLE PRECISION); ignore NULLs when
+            aggregating.
           type: double precision
           sample_values:
           - 0.0
@@ -1925,14 +1959,11 @@ data_layer:
           is_unique: false
         - id: 31ed2c50-6a5d-4f4b-92bb-870cad1bad03
           name: valueuom
-          description: Unit of measure for the lab result, such as %, mg/dL, or K/uL.
+          description: Lab measurement unit (e.g. mg/dL, mmol/L, K/uL).
           type: character varying
           sample_values:
-          - '%'
           - mg/dL
-          - K/uL
-          - mEq/L
-          - IU/L
+          - mmol/L
           is_nullable: true
           is_unique: false
         - id: 1ce2fb21-a7e0-48de-a8a9-3642d98f6292
@@ -1961,8 +1992,7 @@ data_layer:
           is_unique: false
         - id: b8cdc402-035d-441d-a5a9-fea51b0bef75
           name: flag
-          description: Indicator marking a result as abnormal relative to the reference
-            range.
+          description: Abnormal flag ('abnormal' when out of reference range).
           type: character varying
           sample_values:
           - abnormal
@@ -1991,7 +2021,14 @@ data_layer:
           is_unique: false
       - id: 5e1e7e37-5ec4-4ed7-a4c5-3d3d7de9a3a3
         name: microbiologyevents
-        description: ''
+        description: '[Grain: many susceptibility rows per isolate (1 isolate per
+          DISTINCT (micro_specimen_id, isolate_num))] Microbiology specimen cultures,
+          isolated organisms (org_name), and antibiotic susceptibility tests (ab_name,
+          interpretation). Positive organism cultures have org_name IS NOT NULL. CRITICAL
+          GRAIN RULE: a single isolated organism fans out across multiple antibiotic
+          susceptibility rows, so isolate counts MUST use COUNT(DISTINCT (micro_specimen_id,
+          isolate_num)) rather than COUNT(*). Synonyms: culture, microbiology, organism,
+          blood culture, susceptibility.'
         pk:
         - microevent_id
         type: base table
@@ -2034,8 +2071,8 @@ data_layer:
           is_unique: false
         - id: 477a360e-22b4-414b-bd81-230ee7261181
           name: micro_specimen_id
-          description: Unique identifier of the microbiology specimen collected for
-            culture and testing.
+          description: Unique specimen identifier; combine with isolate_num to identify
+            distinct isolates.
           type: integer
           sample_values:
           - 9769904
@@ -2088,15 +2125,11 @@ data_layer:
           is_unique: false
         - id: 124dad4c-eca0-4d73-9f8d-a7caa5f796eb
           name: spec_type_desc
-          description: Description of the type of specimen collected for testing,
-            such as blood culture or stool.
+          description: Specimen type (e.g., BLOOD CULTURE, URINE, SPUTUM).
           type: character varying
           sample_values:
           - BLOOD CULTURE
-          - MRSA SCREEN
-          - STOOL
-          - Immunology (CMV)
-          - Staph aureus swab
+          - URINE
           is_nullable: true
           is_unique: false
         - id: 27f5b3d9-7ef1-4627-9cb7-28504dc2f84f
@@ -2165,20 +2198,16 @@ data_layer:
           is_unique: false
         - id: eaee321c-30d2-4811-b77e-bde868d181ea
           name: org_name
-          description: Name of the organism identified in the culture, or a status
-            such as cancelled.
+          description: Isolated organism name; NULL when culture showed no growth.
           type: character varying
           sample_values:
           - STAPH AUREUS COAG +
           - ESCHERICHIA COLI
-          - CANCELLED
-          - VIRIDANS STREPTOCOCCI
-          - KLEBSIELLA PNEUMONIAE
           is_nullable: true
           is_unique: false
         - id: 06c0b828-d895-4db6-a2dd-2f12b000a7fc
           name: isolate_num
-          description: Number identifying the isolate of the organism within the test.
+          description: Isolate sequence number within micro_specimen_id.
           type: smallint
           sample_values:
           - 1.0
@@ -2254,8 +2283,8 @@ data_layer:
           is_unique: false
         - id: 3b643e33-8f0d-4e84-bc4e-d1e1b662b484
           name: interpretation
-          description: Antibiotic susceptibility interpretation of a microbiology
-            isolate, coded as S (susceptible), R (resistant), or I (intermediate).
+          description: Susceptibility interpretation ('S' sensitive, 'R' resistant,
+            'I' intermediate).
           type: character varying
           sample_values:
           - S
@@ -2343,14 +2372,18 @@ data_layer:
           is_unique: false
       - id: 78dd4674-b7ea-4508-9620-66db4ea4659d
         name: patients
-        description: ''
+        description: '[Grain: 1 row per subject_id] De-identified patient master table.
+          Join key is subject_id. Warning: joining directly to admissions or icustays
+          fans out 1-to-many (48 patients have multiple admissions; 26 have multiple
+          ICU stays). Patient-level mortality must anchor on first ICU stay or distinct
+          subject_id. Synonyms: patient, subject, demographics, mortality anchor.'
         pk:
         - subject_id
         type: base table
         columns:
         - id: c8cba6ff-55cf-4a82-905a-2c4f25fe3cf0
           name: subject_id
-          description: Unique de-identified integer identifier for each patient.
+          description: Unique patient identifier across hosp, icu, and fhir_r4.fhir_patient.mimic_subject_id.
           type: integer
           sample_values:
           - 10014729
@@ -2362,17 +2395,16 @@ data_layer:
           is_unique: true
         - id: 58822a54-8bc4-4281-9c2e-a067806c151d
           name: gender
-          description: Patient's gender, recorded as M (male) or F (female).
+          description: Biological sex recorded in MIMIC-IV hosp ('M' or 'F').
           type: character varying
           sample_values:
-          - M
           - F
+          - M
           is_nullable: false
           is_unique: false
         - id: df8337c6-a2b1-45e6-a25e-15b4a3b412c9
           name: anchor_age
-          description: Patient's age in years at the anchor year, used as the reference
-            point for calculating age during hospital stays.
+          description: De-identified age in years at anchor_year.
           type: smallint
           sample_values:
           - 63
@@ -2407,8 +2439,8 @@ data_layer:
           is_unique: false
         - id: ad89a6c5-8670-41af-9437-849f1f230a6d
           name: dod
-          description: Patient's date of death, if known, shifted consistently with
-            the de-identified dates; empty if no death was recorded.
+          description: Date of death (DATE) up to 1 year post-discharge; NULL if alive
+            in follow-up window.
           type: date
           sample_values: []
           is_nullable: true
@@ -2938,7 +2970,10 @@ data_layer:
           is_unique: false
       - id: 472992c6-f5b6-421a-880d-806f35a9bcd1
         name: prescriptions
-        description: ''
+        description: '[Grain: many rows per hadm_id] Inpatient medication orders per
+          admission (drug, drug_type, starttime, stoptime, route, dose_val_rx, dose_unit_rx).
+          Join key is hadm_id. Aggregate before joining to icustays. Synonyms: prescription,
+          medication order, inpatient drug, antibiotic order.'
         pk: []
         type: base table
         columns:
@@ -3042,14 +3077,11 @@ data_layer:
           is_unique: false
         - id: 5d17af07-dbc4-4bc1-b9d8-ab9975a1a03e
           name: drug
-          description: Name of the medication or product ordered.
+          description: Medication name as ordered.
           type: character varying
           sample_values:
-          - Insulin
-          - Bag
-          - Aspirin
-          - Multivitamins
-          - Vial
+          - Vancomycin
+          - Piperacillin-Tazobactam
           is_nullable: false
           is_unique: false
         - id: 7b50c590-8a22-4f78-b144-2df5cab32ceb
@@ -3172,16 +3204,11 @@ data_layer:
           is_unique: false
         - id: 79480575-4429-4e88-8e14-ac9050a0b0bb
           name: route
-          description: Route of administration for the medication, such as intravenous
-            (IV), subcutaneous (SC), oral (PO), oral or nasogastric tube (PO/NG),
-            or inhalation (IH).
+          description: Administration route (IV, PO, SC, etc.).
           type: character varying
           sample_values:
           - IV
-          - SC
-          - PO/NG
           - PO
-          - IH
           is_nullable: true
           is_unique: false
       - id: e9fc3795-32a0-43b3-b849-39a3ff006d4f
@@ -3348,7 +3375,9 @@ data_layer:
           is_unique: false
       - id: 6a298922-f119-41dc-a8e8-4f83e8175d1f
         name: transfers
-        description: ''
+        description: '[Grain: 1 row per transfer_id] Patient bed/ward movements across
+          emergency department, hospital wards, and ICUs (eventtype: ED, admit, transfer,
+          discharge; careunit). Synonyms: transfer, care unit movement, bed transfer.'
         pk:
         - transfer_id
         type: base table
@@ -3392,21 +3421,18 @@ data_layer:
           is_unique: true
         - id: d9052675-03b5-4aee-a5e9-00a487418ebb
           name: eventtype
-          description: Type of patient movement event, such as admit, transfer, discharge,
-            or ED arrival.
+          description: Transfer event type ('ED', 'admit', 'transfer', 'discharge').
           type: character varying
           sample_values:
+          - ED
+          - admit
           - transfer
           - discharge
-          - admit
-          - ED
           is_nullable: true
           is_unique: false
         - id: 31fcf1f6-aeef-4247-8c91-2df20787ca20
           name: careunit
-          description: Hospital care unit where the patient was located during the
-            event, such as Emergency Department, Medicine, Med/Surg, Transplant, or
-            Neurology.
+          description: Physical hospital unit name.
           type: character varying
           sample_values:
           - Emergency Department
@@ -3456,7 +3482,12 @@ data_layer:
           is_unique: true
       - id: b5c28699-7bca-4f7b-b9fd-d003a49d5bf1
         name: chartevents
-        description: ''
+        description: '[Grain: many rows per stay_id (668,862 rows)] High-frequency
+          ICU bedside vitals, GCS scores, and weights. Join itemid to mimiciv_icu.d_items(itemid).
+          Key itemids: 220045 Heart Rate, 220277 SpO2, 220179 NIBP Systolic, 220181
+          NIBP Mean, 220050 ABP Systolic, 220052 ABP Mean, 226512 Admission Weight
+          (Kg), 224639 Daily Weight. Synonyms: chart event, bedside vital, icu vitals,
+          admission weight, gcs.'
         pk: []
         type: base table
         columns:
@@ -3540,8 +3571,7 @@ data_layer:
           is_unique: false
         - id: 097974ee-0a38-4eb6-99e2-c9e4eea00cd0
           name: valuenum
-          description: The numeric form of the recorded value, when the observation
-            is numeric.
+          description: Numeric charted measurement.
           type: double precision
           sample_values:
           - 4.0
@@ -3683,15 +3713,17 @@ data_layer:
           is_unique: false
       - id: 321ddda2-9c9f-4cd3-a610-1a6e00a4c16d
         name: d_items
-        description: ''
+        description: '[Grain: 1 row per itemid] Master dictionary for all mimiciv_icu
+          event tables (chartevents, inputevents, outputevents, procedureevents, datetimeevents,
+          ingredientevents). Do NOT use d_items for hosp.labevents (which uses mimiciv_hosp.d_labitems).
+          Synonyms: icu item dictionary, itemid lookup, d_items.'
         pk:
         - itemid
         type: base table
         columns:
         - id: a85bfa8f-a79e-4a6c-9f01-4daeaf506012
           name: itemid
-          description: Unique integer identifier for each item in the dictionary of
-            charted, input, output, procedure, and other event items.
+          description: Unique ICU itemid.
           type: integer
           sample_values:
           - 226228
@@ -3703,15 +3735,12 @@ data_layer:
           is_unique: true
         - id: 4dad62ca-9bb5-46c5-bb32-edb356fbecbd
           name: label
-          description: Full display name of the item as shown to clinicians in the
-            charting system.
+          description: Clinical item label.
           type: character varying
           sample_values:
-          - 'GI #3 Tube Place Method'
-          - 'GI #1 Tube Place Method'
-          - 'GI #2 Tube Place Method'
-          - Therapeutic Bed
-          - CAM-ICU Disorganized thinking
+          - Norepinephrine
+          - Invasive Ventilation
+          - Heart Rate
           is_nullable: false
           is_unique: true
         - id: caa0fb86-0fd6-4c3e-8b00-28982c660313
@@ -3729,8 +3758,8 @@ data_layer:
           is_unique: true
         - id: f81df49e-f119-4496-9bf7-55eaf040beac
           name: linksto
-          description: Name of the event table that stores data recorded for this
-            item, such as chartevents or inputevents.
+          description: Target ICU event table (chartevents, inputevents, outputevents,
+            procedureevents).
           type: character varying
           sample_values:
           - chartevents
@@ -3795,7 +3824,13 @@ data_layer:
           is_unique: false
       - id: 1b05a07c-227f-4089-b57f-3f444e138163
         name: icustays
-        description: ''
+        description: '[Grain: 1 row per stay_id (140 ICU stays across 100 patients)]
+          Core ICU stay episode table (1 row per stay_id). Join key is stay_id (and
+          hadm_id to admissions, subject_id to patients). Warning: 26 patients have
+          >1 ICU stay and 9 admissions have >1 ICU stay. Always pre-aggregate child
+          tables (chartevents, inputevents, outputevents, procedureevents) at stay_id
+          grain before joining across multiple child tables. Synonyms: icu stay, intensive
+          care episode, stay, icustay.'
         pk:
         - stay_id
         type: base table
@@ -3826,7 +3861,7 @@ data_layer:
           is_unique: false
         - id: a6d8ba4f-c24d-4c33-8ae8-7677aa43146b
           name: stay_id
-          description: Unique identifier for an individual ICU stay.
+          description: Unique ICU stay ID. Bridges 1:1 to fhir_r4.fhir_encounter_icu.mimic_stay_id.
           type: integer
           sample_values:
           - 31269608
@@ -3838,8 +3873,7 @@ data_layer:
           is_unique: true
         - id: 1c955d37-2a11-4b82-9a98-27c6090dd896
           name: first_careunit
-          description: Name of the intensive care unit where the patient was first
-            admitted during the stay.
+          description: Initial ICU unit (e.g., MICU, SICU, CVICU, CCU).
           type: character varying
           sample_values:
           - Trauma SICU (TSICU)
@@ -3856,22 +3890,21 @@ data_layer:
           is_unique: false
         - id: 325db044-334f-4b04-ad73-5d839e18c4b8
           name: intime
-          description: Date and time the patient was admitted to the ICU.
+          description: ICU admission timestamp (anchor for first-24h windows).
           type: timestamp without time zone
           sample_values: []
           is_nullable: false
           is_unique: true
         - id: 5bdf15a8-f1b4-499e-8863-92830fa640a0
           name: outtime
-          description: Date and time the patient was discharged from the ICU.
+          description: ICU discharge timestamp.
           type: timestamp without time zone
           sample_values: []
           is_nullable: true
           is_unique: true
         - id: f9cf30f7-9693-4a3b-b8a9-0c5d10cf701d
           name: los
-          description: Length of the ICU stay in fractional days, from admission to
-            discharge.
+          description: ICU length of stay in fractional days.
           type: double precision
           sample_values:
           - 7.702511574074074
@@ -4081,7 +4114,14 @@ data_layer:
           is_unique: false
       - id: 37c6d348-7514-4e39-98b6-d570af23a217
         name: inputevents
-        description: ''
+        description: "[Grain: many rows per stay_id (20,404 rows)] Continuous infusions,\
+          \ IV fluids, boluses, and vasopressors in the ICU. CRITICAL UNIT WARNINGS:\
+          \ (1) amountuom mixes 9 units ('ml', 'mg', 'dose', 'units', 'mcg', 'grams',\
+          \ 'mEq', 'mEq.', 'mmol') \u2014 ALWAYS filter LOWER(amountuom) = 'ml' before\
+          \ summing fluid intake! (2) Vasopressin (222315) rateuom is 'units/hour',\
+          \ whereas Norepinephrine (221906), Epinephrine (221289), Phenylephrine (221749),\
+          \ and Dopamine (221662) use 'mcg/kg/min'. Synonyms: infusion, iv fluid,\
+          \ vasopressor, intake, medication drip."
         pk: []
         type: base table
         columns:
@@ -4171,8 +4211,7 @@ data_layer:
           is_unique: false
         - id: 98f05020-bdb3-4ab6-a3f7-1dba474a6b67
           name: amount
-          description: Quantity of the substance administered during the event, expressed
-            in the unit given by amountuom.
+          description: Delivered amount in amountuom (only sum fluid volume when LOWER(amountuom)='ml').
           type: double precision
           sample_values:
           - 1.0
@@ -4184,21 +4223,18 @@ data_layer:
           is_unique: false
         - id: f7f269ff-cb51-4763-95db-231be4cfb218
           name: amountuom
-          description: Unit of measure for the administered amount, such as ml, mg,
-            dose, units, or mcg.
+          description: Unit of amount (ml, mg, mcg, units, dose, grams, mEq, mEq.,
+            mmol).
           type: character varying
           sample_values:
           - ml
           - mg
-          - dose
           - units
-          - mcg
           is_nullable: true
           is_unique: false
         - id: 7a1848b7-6b5e-4390-8ce5-8ba6cde1255a
           name: rate
-          description: Rate at which the substance was administered, expressed in
-            the unit given by rateuom.
+          description: Infusion rate in rateuom.
           type: double precision
           sample_values:
           - 50.0
@@ -4210,15 +4246,12 @@ data_layer:
           is_unique: false
         - id: 31c7a1ce-1542-4c80-8c45-9c2f7496dfea
           name: rateuom
-          description: Unit of measure for the administration rate, such as mL/hour,
-            mcg/kg/min, or units/hour.
+          description: Infusion rate unit (mcg/kg/min for catecholamines; units/hour
+            for vasopressin).
           type: character varying
           sample_values:
-          - mL/hour
           - mcg/kg/min
           - units/hour
-          - mcg/hour
-          - mg/hour
           is_nullable: true
           is_unique: false
         - id: e0f76ae6-a43d-49ef-a2af-7e606da9fb3f
@@ -4249,15 +4282,12 @@ data_layer:
           is_unique: false
         - id: 10e79ae4-85c7-4462-a197-68aabd36b2b0
           name: ordercategoryname
-          description: Name of the category the order belongs to, such as drips, crystalloid
-            fluids, IV antibiotics, or medication boluses.
+          description: Clinical order group (e.g., '01-Drips', '08-Antibiotics (IV)',
+            '02-Fluids (Crystalloids)').
           type: character varying
           sample_values:
           - 01-Drips
-          - 02-Fluids (Crystalloids)
           - 08-Antibiotics (IV)
-          - 05-Med Bolus
-          - 14-Oral/Gastric Intake
           is_nullable: true
           is_unique: false
         - id: 5afe5148-ccbd-4dd3-9169-e842de384d41
@@ -4387,7 +4417,16 @@ data_layer:
           is_unique: false
       - id: de67de56-2421-499a-8380-e5279bfbdf6d
         name: outputevents
-        description: ''
+        description: '[Grain: many rows per stay_id (9,362 rows)] ICU fluid outputs
+          (urine output, chest/surgical drains, gastric residuals, GU irrigant). All
+          demo rows are measured in ''ml'' (LOWER(valueuom) = ''ml''). Pre-aggregate
+          by stay_id before joining to inputevents to avoid M:N Cartesian row explosion.
+          IMPORTANT: total fluid output sums all mL rows, whereas true urine output
+          (oliguria / mL/kg/hr) MUST filter to canonical MIT-LCP urine itemids (226559,
+          226560, 226561, 226584, 226563, 226564, 226565, 226567, 226557, 226558,
+          227488, 227489) subtracting GU irrigant 227488, via LEFT JOIN from icustays
+          with COALESCE(..., 0) so anuric stays are retained. Synonyms: output, urine
+          output, fluid output, drain output.'
         pk: []
         type: base table
         columns:
@@ -4469,8 +4508,7 @@ data_layer:
           is_unique: false
         - id: acac2e02-360d-48ca-8607-0895a3e8b187
           name: value
-          description: Numeric amount of the recorded measurement, such as a volume
-            in milliliters.
+          description: Output volume in mL.
           type: double precision
           sample_values:
           - 100.0
@@ -4482,7 +4520,7 @@ data_layer:
           is_unique: false
         - id: 1202b69d-6497-48f5-801f-7dc47d152547
           name: valueuom
-          description: Unit of measure for the value, such as milliliters (ml).
+          description: Output unit ('ml').
           type: character varying
           sample_values:
           - ml
@@ -4490,7 +4528,12 @@ data_layer:
           is_unique: false
       - id: eb12286c-bbb6-454f-94e4-35979725f3ef
         name: procedureevents
-        description: ''
+        description: '[Grain: many rows per stay_id (1,468 rows)] Start/end timed
+          ICU procedures such as Invasive Ventilation (itemid 225792, 60 stays), Intubation
+          (224385, 15 stays), and Non-invasive Ventilation (225794, 8 stays). Join
+          itemid to mimiciv_icu.d_items(itemid). Duration in hours is EXTRACT(EPOCH
+          FROM (endtime - starttime))/3600.0. Synonyms: icu procedure, ventilation,
+          intubation, line placement.'
         pk: []
         type: base table
         columns:
@@ -4545,14 +4588,14 @@ data_layer:
           is_unique: false
         - id: c44dfe95-5925-45fd-995c-c1a76698420f
           name: starttime
-          description: Timestamp when the procedure or event began.
+          description: Procedure start timestamp.
           type: timestamp without time zone
           sample_values: []
           is_nullable: false
           is_unique: false
         - id: 6e25998d-5ad9-4e44-a04f-d64ca492a46b
           name: endtime
-          description: Timestamp when the procedure or event ended.
+          description: Procedure end timestamp.
           type: timestamp without time zone
           sample_values: []
           is_nullable: false
@@ -5123,9 +5166,11 @@ semantic_layer:
       column_id: 59b9eb40-aa52-4b2f-87a9-63f411eb5acf
   - id: 2b8850c0-44dc-4200-b0bf-5b5944b81645
     name: FHIR Condition
-    description: Flattened FHIR R4 Condition resources combining inpatient diagnoses
-      (source_profile = 'MimicCondition') and ED diagnoses (source_profile = 'MimicConditionED').
+    description: '[Grain: 1 row per fhir_id (5,051 conditions across inpatient + ED)]
+      Flattened FHIR R4 Condition resources combining inpatient diagnoses (source_profile
+      = ''MimicCondition'') and ED diagnoses (source_profile = ''MimicConditionED'').
       Join encounter_fhir_id to fhir_encounter(fhir_id) or fhir_encounter_ed(fhir_id).
+      Synonyms: fhir condition, ed diagnosis, fhir icd code.'
     generation_status: generated
     generation_note: null
     represents:
@@ -5138,8 +5183,8 @@ semantic_layer:
       column_id: 4babb456-b8a2-476c-9201-4b7f417a0030
     - id: 50f2591e-3c39-4449-9ba4-e0fbab8f793d
       name: Source Profile
-      description: MIMIC FHIR profile the condition came from, separating general
-        conditions (MimicCondition) from emergency department ones (MimicConditionED).
+      description: Profile origin ('MimicCondition' for inpatient, 'MimicConditionED'
+        for ED).
       column_id: f9211bfd-d5bb-400e-9b43-b8e5be983baf
     - id: 9178038a-8a41-41f3-9b7c-35ab23b93f01
       name: Code System
@@ -5162,17 +5207,18 @@ semantic_layer:
       column_id: 313198b8-21c6-4ba1-a410-c77181b71efe
     - id: f4072f9d-5aea-43b4-85c9-7141e30a4b8c
       name: Diagnosis Code
-      description: ICD-9 or ICD-10 diagnosis code assigned to the condition, e.g.
-        4019, V1582, 2724 or Z794.
+      description: ICD diagnosis code.
       column_id: 13c9b6de-c526-438c-a370-3f5ff461925d
   - id: 09d11a89-0594-45e6-82f4-4d9595b4838c
     name: FHIR ED Vital Signs Observation
-    description: 'Flattened FHIR R4 ED vital signs (MimicObservationVitalSignsED)
-      with Blood Pressure panels (85354-9) exploded into LOINC 8480-6 (Systolic BP,
-      mm[Hg]) and 8462-4 (Diastolic BP, mm[Hg]), alongside 8867-4 (Heart rate), 9279-1
-      (Respiratory rate), 2708-6 (SpO2 %), and 8310-5 (Body temperature F). Warning:
-      some rows have NULL unit or non-positive values; filter value_num IS NOT NULL
-      AND value_num > 0 when computing ratios like Shock Index.'
+    description: '[Grain: 1 row per obs_row_id (7,560 flattened LOINC observations)]
+      Flattened FHIR R4 ED vital signs (MimicObservationVitalSignsED) with Blood Pressure
+      panels (85354-9) exploded into LOINC 8480-6 (Systolic BP, mm[Hg]) and 8462-4
+      (Diastolic BP, mm[Hg]), alongside 8867-4 (Heart rate), 9279-1 (Respiratory rate),
+      2708-6 (SpO2 %), and 8310-5 (Body temperature F). Warning: some rows have NULL
+      unit or non-positive values; filter value_num IS NOT NULL AND value_num > 0
+      when computing ratios like Shock Index. Synonyms: ed vitals, triage vital signs,
+      loinc vitals, shock index vitals.'
     generation_status: generated
     generation_note: null
     represents:
@@ -5211,20 +5257,26 @@ semantic_layer:
       column_id: a63fe12b-038a-4d16-b057-09c50c8c6db1
     - id: 80c132ab-7e67-42d0-bf04-677dffb871c6
       name: LOINC Code
-      description: Standard LOINC code classifying the type of vital sign measured,
-        such as 8480-6 for systolic blood pressure or 8867-4 for heart rate.
+      description: LOINC vital code ('8867-4' HR, '8480-6' SBP, '8462-4' DBP, '2708-6'
+        SpO2, '9279-1' RR, '8310-5' Temp).
       column_id: 287b56ad-400d-4733-90f8-b1309203984f
     - id: 935e0ec1-673d-42de-a34b-4133929fb1b4
       name: Numeric Value
-      description: Numeric measurement result for the vital sign, interpreted using
-        the accompanying unit.
+      description: Numeric ED vital sign measurement.
       column_id: e475fd19-1655-44e1-beda-56e61326d57f
   - id: bc3d0efb-acab-4852-ad9f-dc81710178f6
     name: FHIR Emergency Department Encounter
-    description: Flattened FHIR R4 ED visit resource (MimicEncounterED) with arrival
-      admit_source ('AMBULANCE', 'WALK IN', 'OTHER', 'UNKNOWN') and discharge_disposition
-      ('ADMITTED', 'HOME', etc.). Join part_of_encounter_fhir_id = fhir_encounter.fhir_id
-      to link ED visits to inpatient admissions and ICU stays.
+    description: '[Grain: 1 row per fhir_id (222 ED visits; N:1 to fhir_encounter)]
+      Flattened FHIR R4 ED visit resource (MimicEncounterED) with arrival admit_source
+      (''AMBULANCE'', ''WALK IN'', ''OTHER'', ''UNKNOWN'') and discharge_disposition
+      (''ADMITTED'', ''HOME'', etc.). CRITICAL FAN-OUT WARNING: a single hospital
+      encounter (fhir_encounter / hadm_id) can link to multiple ED visits via part_of_encounter_fhir_id
+      (e.g. an earlier ''HOME'' ED visit plus the admitting ''ADMITTED'' ED visit).
+      Always resolve 1 admitting ED visit per hadm_id using DISTINCT ON (fe.mimic_hadm_id)
+      ordered by (fed.discharge_disposition = ''ADMITTED'') DESC, fed.period_start
+      DESC, fed.fhir_id ASC (see ed_admitting_encounter_to_icu_bridge) before joining
+      to mimiciv_icu.icustays. Synonyms: ed visit, emergency department, triage encounter,
+      ambulance arrival.'
     generation_status: generated
     generation_note: null
     represents:
@@ -5237,8 +5289,7 @@ semantic_layer:
       column_id: 18f11d9f-5bfd-4a61-9da0-73dddd3780ce
     - id: 3b8e03e8-d5ea-447b-b6ff-8f9ab5e4fe02
       name: Discharge Disposition
-      description: Where the patient went after the emergency visit ended, such as
-        admitted to hospital, home, transfer, left against medical advice, or other.
+      description: ED disposition ('ADMITTED', 'HOME', etc.).
       column_id: d9b29975-b2ff-4275-ba88-fc5a980352c1
     - id: 6ac62638-faad-4194-9140-134c3e171093
       name: FHIR Encounter ID
@@ -5252,8 +5303,7 @@ semantic_layer:
       column_id: ca1ae431-eeb6-419f-b726-6d7aeff6ce9f
     - id: aafbe26b-df83-467c-aa53-3791d92f9968
       name: Admit Source
-      description: Mode by which the patient arrived at the emergency department,
-        such as ambulance, walk-in, other, or unknown.
+      description: ED arrival mode ('AMBULANCE', 'WALK IN', 'OTHER', 'UNKNOWN').
       column_id: e304c980-31a8-401e-989f-915dafb76e1c
     - id: e3f4e6a4-03f5-4384-b723-b02a74ca7d18
       name: MIMIC ED Stay ID
@@ -5263,9 +5313,11 @@ semantic_layer:
       column_id: 85856643-553b-49e9-b277-666781c064a6
   - id: d4bfd687-c635-41b5-b956-ff6e5d74fbe1
     name: FHIR Hospital Encounter
-    description: Flattened FHIR R4 hospital Encounter bridged to mimiciv_hosp.admissions
+    description: '[Grain: 1 row per fhir_id (275 rows, 1:1 with mimiciv_hosp.admissions
+      via mimic_hadm_id)] Flattened FHIR R4 hospital Encounter bridged to mimiciv_hosp.admissions
       via mimic_hadm_id and parent of both fhir_encounter_ed and fhir_encounter_icu
-      via part_of_encounter_fhir_id.
+      via part_of_encounter_fhir_id. Synonyms: fhir encounter, fhir admission, encounter
+      bridge.'
     generation_status: generated
     generation_note: null
     represents:
@@ -5287,8 +5339,7 @@ semantic_layer:
       column_id: c47fde98-6d9f-4c1c-ac6f-a19bae7bccad
     - id: 5af3b7c3-5f83-4f5a-a85a-5576f2f3277e
       name: FHIR ID
-      description: UUID uniquely identifying each encounter; emergency department
-        and ICU encounter records reference it as their parent encounter.
+      description: FHIR Encounter UUID primary key.
       column_id: 5f34224f-1bf4-4b8f-8e26-717fd5834144
     - id: 7e6192b0-9770-4039-9b6c-9c426e8f0af1
       name: Period End
@@ -5311,8 +5362,9 @@ semantic_layer:
       column_id: f58338ed-c10a-4882-8210-123f78f7a595
   - id: c4f74780-d1fe-44e5-8c3a-8d8eb66566be
     name: FHIR ICU Encounter
-    description: Flattened FHIR R4 ICU Encounter bridged directly to mimiciv_icu.icustays
-      via mimic_stay_id.
+    description: '[Grain: 1 row per fhir_id (140 rows, 1:1 with mimiciv_icu.icustays
+      via mimic_stay_id)] Flattened FHIR R4 ICU Encounter bridged directly to mimiciv_icu.icustays
+      via mimic_stay_id. Synonyms: fhir icu encounter, icu fhir bridge.'
     generation_status: generated
     generation_note: null
     represents:
@@ -5336,10 +5388,11 @@ semantic_layer:
       column_id: 62d5162e-b070-480f-83b1-32011db0e3f1
   - id: dbda097a-967b-4e62-acf3-885de0aaa2a9
     name: FHIR ICU Medication Administration
-    description: Flattened FHIR R4 MedicationAdministration resources for ICU infusions
-      and boluses. Bridges to fhir_encounter_icu via encounter_fhir_id and carries
-      mimic_itemid, dose_value, dose_unit, rate_value, rate_unit, and method ('Bolus',
-      'Continuous IV').
+    description: '[Grain: 1 row per fhir_id (20,404 ICU medication events)] Flattened
+      FHIR R4 MedicationAdministration resources for ICU infusions and boluses. Bridges
+      to fhir_encounter_icu via encounter_fhir_id and carries mimic_itemid, dose_value,
+      dose_unit, rate_value, rate_unit, and method (''Bolus'', ''Continuous IV'').
+      Synonyms: fhir medication, fhir icu drip, med admin.'
     generation_status: generated
     generation_note: null
     represents:
@@ -5367,8 +5420,7 @@ semantic_layer:
       column_id: 7b2ca76e-d97e-498d-95d7-6c724d81e9c0
     - id: 3c99d83c-fc7d-446c-80c3-8b94f6a54788
       name: mimicItemid
-      description: Numeric code of the item in the MIMIC item dictionary that identifies
-        which medication or fluid was given.
+      description: MIMIC-IV d_items itemid encoded in FHIR MedicationCodeableConcept.
       column_id: 51798a97-3849-49d1-816c-f5b511fe85d2
     - id: 45abe9c2-dacc-42b2-9043-9d76d93202c6
       name: FHIR ID
@@ -5382,8 +5434,7 @@ semantic_layer:
       column_id: 5476998c-0c55-4f1e-becc-4528cec29fcc
     - id: 665d0952-e2e9-4337-b93f-92d2d3b7d378
       name: Administration Method
-      description: How the medication was delivered, such as continuous infusion,
-        drug push, bolus or non-IV administration.
+      description: Administration method ('Bolus', 'Continuous IV').
       column_id: 4c0ddce2-7eaa-4564-81b5-35579f2f58f7
     - id: 91e3e578-2128-46f5-a33b-78516bbd6390
       name: Medication Category
@@ -5403,9 +5454,11 @@ semantic_layer:
       column_id: f9da4db8-4e46-403d-9ba9-a20fce51f1c9
   - id: 83cb396f-6716-48cb-b3a5-1e390a775cbe
     name: FHIR Patient
-    description: Flattened FHIR R4 Patient resource (100 rows) carrying US Core race,
-      ethnicity, birth_sex, and marital_status extensions. Bridges cleanly to MIMIC
-      relational tables via mimic_subject_id = mimiciv_hosp.patients.subject_id.
+    description: '[Grain: 1 row per fhir_id (1:1 with mimiciv_hosp.patients via mimic_subject_id)]
+      Flattened FHIR R4 Patient resource (100 rows) carrying US Core race, ethnicity,
+      birth_sex, and marital_status extensions. Bridges cleanly to MIMIC relational
+      tables via mimic_subject_id = mimiciv_hosp.patients.subject_id. Synonyms: fhir
+      patient, us core race, us core ethnicity, patient resource.'
     generation_status: generated
     generation_note: null
     represents:
@@ -5413,8 +5466,8 @@ semantic_layer:
     columns_attributes:
     - id: 0e940729-491b-42f6-8603-69f54ec3fa50
       name: Race
-      description: Race category the patient reported, including values like White,
-        Black or African American, unknown, or asked but unknown.
+      description: US Core Race text ('White', 'Black or African American', 'unknown',
+        'asked but unknown').
       column_id: 44e789dc-0add-4e6e-a5d3-983a1d30b825
     - id: 189c3b44-efc3-49d1-95e8-4686b7b4df93
       name: Ethnicity
@@ -5436,9 +5489,7 @@ semantic_layer:
       column_id: b9c72175-f009-4b68-94bc-b4a119698280
     - id: d3df64ab-eba0-44a7-8bb6-cbdfa9f05398
       name: FHIR ID
-      description: UUID that uniquely identifies each patient record; other clinical
-        records such as conditions, encounters, ICU stays and medication administrations
-        link back to the patient through it.
+      description: FHIR Patient UUID primary key.
       column_id: ef0686f4-ae46-4e8e-a7e0-e686a5393c90
     - id: f640f5cb-0150-4ade-a6b7-45d5275bd747
       name: Birth Sex
@@ -5507,9 +5558,11 @@ semantic_layer:
       column_id: 2282e52c-1c03-4c19-8cb7-4be4b000161b
   - id: f5e6ac7d-c104-4237-8e22-52084edddd89
     name: Hospital Admission
-    description: Inpatient hospital admissions (275 admissions across 100 patients).
-      Join key is hadm_id. Contains hospital_expire_flag (1 = died during this admission),
-      admittime, dischtime, deathtime, admission_type, and discharge_location.
+    description: '[Grain: 1 row per hadm_id] Inpatient hospital admissions (275 admissions
+      across 100 patients). Join key is hadm_id. Contains hospital_expire_flag (1
+      = died during this admission), admittime, dischtime, deathtime, admission_type,
+      and discharge_location. Synonyms: admission, hospitalization, inpatient encounter,
+      hadm.'
     generation_status: generated
     generation_note: null
     represents:
@@ -5517,8 +5570,7 @@ semantic_layer:
     columns_attributes:
     - id: 19af7619-e0fb-4bfb-a6d6-2966c4f24bcd
       name: Discharge Time
-      description: Timestamp marking when the patient left the hospital, ending the
-        stay.
+      description: Hospital discharge timestamp.
       column_id: 271eeadd-76b3-4037-9202-705d0706ec40
     - id: 27091710-ca79-4ab2-83a3-563ca59c8eb5
       name: Admission Location
@@ -5532,9 +5584,7 @@ semantic_layer:
       column_id: 1d19b9f6-3055-4097-b576-01993c866ed1
     - id: 317a7a61-c8f4-4817-b3a0-62ff61ae0467
       name: Hospital Admission ID
-      description: Unique key for a single hospital stay, used to link the admission
-        to clinical events, diagnoses, billing codes and medication records in other
-        tables.
+      description: Unique hospital admission ID. Reconciles 1:1 with fhir_r4.fhir_encounter.mimic_hadm_id.
       column_id: cb5849b7-7f81-4c95-9689-c953642cbe6d
     - id: 3c7a5e66-3dc5-4984-9bd5-9263c3b71539
       name: Discharge Location
@@ -5558,8 +5608,8 @@ semantic_layer:
       column_id: cc9192c6-01ae-4dd2-b9fe-f120a6d2f4da
     - id: 7984f92b-b5e5-45f3-b6ab-0982cc60e929
       name: Hospital Expire Flag
-      description: 'Flag showing whether the patient died during the stay: 1 if they
-        died in hospital, 0 if not.'
+      description: Binary inpatient mortality indicator (1 = in-hospital death, 0
+        = survived).
       column_id: db6e37e2-73c0-42b4-83d8-6cbe468e9856
     - id: 9dfb16d1-b002-4498-a0c3-342ed8e437e9
       name: Race
@@ -5577,8 +5627,7 @@ semantic_layer:
       column_id: 48942cb8-8c45-4fec-8fd9-772138d905cb
     - id: e4d393aa-c0bb-44d7-8141-8bd871f78f70
       name: Admission Time
-      description: Timestamp marking when the patient was formally admitted, starting
-        the hospital stay.
+      description: Hospital admission timestamp.
       column_id: bf04b318-fa63-4269-b04b-ba04e454dd21
     - id: fb6d715a-8c11-4e1b-b095-2ce1a95f28d5
       name: Admission Type
@@ -5591,8 +5640,9 @@ semantic_layer:
       column_id: 707ba679-a2a0-4e04-b465-57049ba13333
   - id: 0522a7dc-2790-4842-8716-c33ed0976e33
     name: Hospital Transfer
-    description: 'Patient bed/ward movements across emergency department, hospital
-      wards, and ICUs (eventtype: ED, admit, transfer, discharge; careunit).'
+    description: '[Grain: 1 row per transfer_id] Patient bed/ward movements across
+      emergency department, hospital wards, and ICUs (eventtype: ED, admit, transfer,
+      discharge; careunit). Synonyms: transfer, care unit movement, bed transfer.'
     generation_status: generated
     generation_note: null
     represents:
@@ -5605,8 +5655,7 @@ semantic_layer:
       column_id: f6653182-5ad9-453f-a941-22a6b102575d
     - id: c0ff4f9a-55e4-4a31-8f37-faf5683da8c7
       name: Care Unit
-      description: Name of the hospital unit where the patient stayed during the event,
-        for example Emergency Department, Medicine, Med/Surg, Transplant, or Neurology.
+      description: Physical hospital unit name.
       column_id: 31fcf1f6-aeef-4247-8c91-2df20787ca20
     - id: d7204796-10db-4d10-a7f7-611e34da7685
       name: Out Time
@@ -5615,8 +5664,7 @@ semantic_layer:
       column_id: b75e1d12-68a7-4e68-a9fa-cc2d7c4b8e1b
     - id: da3eecfe-14d1-48d3-8273-227d16ae0cd9
       name: Event Type
-      description: Category of the movement event recorded, with observed values admit,
-        transfer, discharge, and ED (emergency department arrival).
+      description: Transfer event type ('ED', 'admit', 'transfer', 'discharge').
       column_id: d9052675-03b5-4aee-a5e9-00a487418ebb
     - id: f5082266-4401-44cd-9e07-762e66bcc430
       name: Transfer Id
@@ -5625,9 +5673,10 @@ semantic_layer:
       column_id: 23bd7129-52fd-4f95-b8e8-cdb4c96c5478
   - id: bc5d9e04-6468-4758-8a6a-a1204e5b4615
     name: ICD Diagnosis Dictionary
-    description: Reference dictionary mapping (icd_code, icd_version) to human-readable
-      long_title. Contains both ICD-9 and ICD-10 diagnoses; search long_title case-insensitively
-      with ILIKE.
+    description: '[Grain: 1 row per (icd_code, icd_version)] Reference dictionary
+      mapping (icd_code, icd_version) to human-readable long_title. Contains both
+      ICD-9 and ICD-10 diagnoses; search long_title case-insensitively with ILIKE.
+      Synonyms: diagnosis dictionary, icd lookup, diagnosis description.'
     generation_status: generated
     generation_note: null
     represents:
@@ -5646,15 +5695,16 @@ semantic_layer:
       column_id: 4e08eeaa-6631-4d7c-b6a6-a745e2dd53ad
     - id: 8ee1ba46-de50-474a-bce9-fd1d5b2d0483
       name: Long Title
-      description: Complete human-readable name of the diagnosis that the code and
-        version represent, used to interpret the code.
+      description: Full clinical diagnosis title (e.g., Sepsis, Septic shock, Acute
+        kidney failure).
       column_id: 792e0c57-4b11-4f8c-a04d-d40380acac4c
   - id: 1d41ccea-c62e-43c1-9381-dd7fd184eda5
     name: ICD Diagnosis Event
-    description: Coded ICD-9 and ICD-10 billing diagnoses per hospital admission.
-      Always join to d_icd_diagnoses on BOTH (icd_code, icd_version). Do not join
-      directly to icustays without aggregating by hadm_id or filtering DISTINCT hadm_id,
-      or ICU metrics will fan out.
+    description: '[Grain: many rows per hadm_id (1 row per hadm_id + seq_num)] Coded
+      ICD-9 and ICD-10 billing diagnoses per hospital admission. Always join to d_icd_diagnoses
+      on BOTH (icd_code, icd_version). Do not join directly to icustays without aggregating
+      by hadm_id or filtering DISTINCT hadm_id, or ICU metrics will fan out. Synonyms:
+      diagnosis, icd code, comorbidity, sepsis diagnosis.'
     generation_status: generated
     generation_note: null
     represents:
@@ -5662,19 +5712,16 @@ semantic_layer:
     columns_attributes:
     - id: 0e12024a-c53c-43f4-9b26-66f9fde618f7
       name: icdCode
-      description: Fixed-width character code from the International Classification
-        of Diseases naming the diagnosed condition, such as 4019 for unspecified hypertension;
-        values may be padded with trailing spaces.
+      description: ICD-9 or ICD-10 diagnosis code (CHAR(7), may have trailing spaces
+        in comparisons; TRIM if matching literals).
       column_id: f268e835-a4d5-4d76-950d-417230a9d0fc
     - id: 5edd8369-ec75-4f12-b2e9-4e46d8b85ad8
       name: ICD Version
-      description: Revision of the ICD classification, either 9 or 10, that determines
-        how the accompanying diagnosis code should be interpreted.
+      description: ICD version (9 or 10). Always include in join to d_icd_diagnoses.
       column_id: 52ac90fc-0820-4f16-8891-59655fc956bc
     - id: d7c79f9d-0f37-4247-b98f-88235668c2eb
       name: Sequence Number
-      description: Position of the diagnosis in the ordered list of diagnoses for
-        an encounter, with 1 as the first listed (e.g., 1 to 5).
+      description: Diagnosis priority rank within admission (1 = primary diagnosis).
       column_id: 3ae5fff3-400b-47a0-ae31-3bc00ea3ee8a
   - id: db411128-7209-43e3-b9f1-6b3605e114b5
     name: ICD Procedure
@@ -5703,10 +5750,12 @@ semantic_layer:
       column_id: 04d11a64-8383-43be-94dd-74d654e9728e
   - id: b5d77157-f3ae-43f3-8c18-ebf44e70e463
     name: ICU Charted Event
-    description: 'High-frequency ICU bedside vitals, GCS scores, and weights. Join
-      itemid to mimiciv_icu.d_items(itemid). Key itemids: 220045 Heart Rate, 220277
-      SpO2, 220179 NIBP Systolic, 220181 NIBP Mean, 220050 ABP Systolic, 220052 ABP
-      Mean, 226512 Admission Weight (Kg), 224639 Daily Weight.'
+    description: '[Grain: many rows per stay_id (668,862 rows)] High-frequency ICU
+      bedside vitals, GCS scores, and weights. Join itemid to mimiciv_icu.d_items(itemid).
+      Key itemids: 220045 Heart Rate, 220277 SpO2, 220179 NIBP Systolic, 220181 NIBP
+      Mean, 220050 ABP Systolic, 220052 ABP Mean, 226512 Admission Weight (Kg), 224639
+      Daily Weight. Synonyms: chart event, bedside vital, icu vitals, admission weight,
+      gcs.'
     generation_status: generated
     generation_note: null
     represents:
@@ -5744,17 +5793,18 @@ semantic_layer:
       column_id: 7c37cc0f-d908-44c1-a32a-e3911b2c75ae
     - id: cfeffd9d-2626-403e-845d-7242d271b420
       name: Numeric Value
-      description: Numeric form of the charted result, populated when the observation
-        is a number rather than a descriptive text.
+      description: Numeric charted measurement.
       column_id: 097974ee-0a38-4eb6-99e2-c9e4eea00cd0
   - id: d93652c7-4b78-4211-90cf-a1a6b4c4414c
     name: ICU Fluid & Medication Input
-    description: "Continuous infusions, IV fluids, boluses, and vasopressors in the\
-      \ ICU. CRITICAL UNIT WARNINGS: (1) amountuom mixes 9 units ('ml', 'mg', 'dose',\
-      \ 'units', 'mcg', 'grams', 'mEq', 'mEq.', 'mmol') \u2014 ALWAYS filter LOWER(amountuom)\
-      \ = 'ml' before summing fluid intake! (2) Vasopressin (222315) rateuom is 'units/hour',\
-      \ whereas Norepinephrine (221906), Epinephrine (221289), Phenylephrine (221749),\
-      \ and Dopamine (221662) use 'mcg/kg/min'."
+    description: "[Grain: many rows per stay_id (20,404 rows)] Continuous infusions,\
+      \ IV fluids, boluses, and vasopressors in the ICU. CRITICAL UNIT WARNINGS: (1)\
+      \ amountuom mixes 9 units ('ml', 'mg', 'dose', 'units', 'mcg', 'grams', 'mEq',\
+      \ 'mEq.', 'mmol') \u2014 ALWAYS filter LOWER(amountuom) = 'ml' before summing\
+      \ fluid intake! (2) Vasopressin (222315) rateuom is 'units/hour', whereas Norepinephrine\
+      \ (221906), Epinephrine (221289), Phenylephrine (221749), and Dopamine (221662)\
+      \ use 'mcg/kg/min'. Synonyms: infusion, iv fluid, vasopressor, intake, medication\
+      \ drip."
     generation_status: generated
     generation_note: null
     represents:
@@ -5762,8 +5812,8 @@ semantic_layer:
     columns_attributes:
     - id: 0ffe6293-607b-4fdd-9ed7-fd6fc88c3b4a
       name: Rate Unit Of Measure
-      description: Unit in which the delivery rate is measured, for example mL/hour,
-        mcg/kg/min or units/hour.
+      description: Infusion rate unit (mcg/kg/min for catecholamines; units/hour for
+        vasopressin).
       column_id: 31c7a1ce-1542-4c80-8c45-9c2f7496dfea
     - id: 12ccbfa9-73c9-4281-a0ac-0fe00de2790f
       name: caregiverId
@@ -5807,8 +5857,7 @@ semantic_layer:
       column_id: a344da41-0655-493c-8b96-f316500ef3f0
     - id: 6cdc1c8d-dcd5-49e5-84c3-9f41d1135df3
       name: Rate
-      description: Speed at which the medication or fluid was delivered, measured
-        in the unit specified for the rate.
+      description: Infusion rate in rateuom.
       column_id: 7a1848b7-6b5e-4390-8ce5-8ba6cde1255a
     - id: 6d048fe1-4a86-4208-a4dc-195f68584a3b
       name: Order Component Type Description
@@ -5817,8 +5866,7 @@ semantic_layer:
       column_id: f097f8dc-21b6-4393-89a2-86fc2fbd5f74
     - id: 7152ff91-4dc4-4286-b72b-be1c9dbb9131
       name: Amount Unit Of Measure
-      description: Unit in which the administered amount is measured, for example
-        ml, mg, dose, units or mcg.
+      description: Unit of amount (ml, mg, mcg, units, dose, grams, mEq, mEq., mmol).
       column_id: f7f269ff-cb51-4763-95db-231be4cfb218
     - id: 866b7b3e-4b3b-4a10-8bd0-46cca90b9da2
       name: Order ID
@@ -5836,8 +5884,7 @@ semantic_layer:
       column_id: a913265c-e59a-4f06-a503-4a8485ba3fd1
     - id: a17dffde-f3c6-44a2-81f0-9bfeb55066e3
       name: Amount
-      description: Total quantity of the medication or fluid given in the event, measured
-        in the unit specified for the amount.
+      description: Delivered amount in amountuom (only sum fluid volume when LOWER(amountuom)='ml').
       column_id: 98f05020-bdb3-4ab6-a3f7-1dba474a6b67
     - id: b4e5ba7d-43d7-4a38-b0f3-386c2e4afce0
       name: Store Time
@@ -5861,8 +5908,8 @@ semantic_layer:
       column_id: 992e33c2-714d-48cb-9c4d-ce1eb62aecd3
     - id: e67578b8-811c-4873-bceb-2f7f907c7982
       name: Order Category Name
-      description: Name of the broad category of the order, such as drips, crystalloid
-        fluids, IV antibiotics, medication boluses or oral/gastric intake.
+      description: Clinical order group (e.g., '01-Drips', '08-Antibiotics (IV)',
+        '02-Fluids (Crystalloids)').
       column_id: 10e79ae4-85c7-4462-a197-68aabd36b2b0
     - id: fe90b079-1b98-4276-a6b8-5c06003ddbf8
       name: Secondary Order Category Name
@@ -5871,9 +5918,15 @@ semantic_layer:
       column_id: 5afe5148-ccbd-4dd3-9169-e842de384d41
   - id: 7ac7a535-a997-4089-8cc3-b35d275eb1f8
     name: ICU Fluid Output
-    description: ICU fluid outputs (urine output, drains, ultrafiltration). All demo
-      rows are measured in 'ml' (valueuom = 'ml'). Pre-aggregate SUM(value) by stay_id
-      before joining to inputevents to avoid M:N Cartesian row explosion.
+    description: '[Grain: many rows per stay_id (9,362 rows)] ICU fluid outputs (urine
+      output, chest/surgical drains, gastric residuals, GU irrigant). All demo rows
+      are measured in ''ml'' (LOWER(valueuom) = ''ml''). Pre-aggregate by stay_id
+      before joining to inputevents to avoid M:N Cartesian row explosion. IMPORTANT:
+      total fluid output sums all mL rows, whereas true urine output (oliguria / mL/kg/hr)
+      MUST filter to canonical MIT-LCP urine itemids (226559, 226560, 226561, 226584,
+      226563, 226564, 226565, 226567, 226557, 226558, 227488, 227489) subtracting
+      GU irrigant 227488, via LEFT JOIN from icustays with COALESCE(..., 0) so anuric
+      stays are retained. Synonyms: output, urine output, fluid output, drain output.'
     generation_status: generated
     generation_note: null
     represents:
@@ -5881,7 +5934,7 @@ semantic_layer:
     columns_attributes:
     - id: 066475c0-921c-42e9-bf55-8a892573ca38
       name: Value Unit Of Measure
-      description: Unit of measure applying to the output value, such as ml for milliliters.
+      description: Output unit ('ml').
       column_id: 1202b69d-6497-48f5-801f-7dc47d152547
     - id: 08e6befe-3a85-4d33-b1de-415144718f39
       name: caregiverId
@@ -5900,14 +5953,14 @@ semantic_layer:
       column_id: c15a632e-2a6d-45d3-b92b-8aff835aa79f
     - id: f4514b55-4842-4638-9ed4-85162dd1494b
       name: Value
-      description: Numeric quantity of patient output measured, such as a fluid volume
-        (e.g., 100 or 50), expressed in the unit given by its unit of measure.
+      description: Output volume in mL.
       column_id: acac2e02-360d-48ca-8607-0895a3e8b187
   - id: 0360f031-f1bc-4900-b653-16581d434df3
     name: ICU Item Dictionary
-    description: Master dictionary for all mimiciv_icu event tables (chartevents,
-      inputevents, outputevents, procedureevents, datetimeevents, ingredientevents).
-      Do NOT use d_items for hosp.labevents (which uses mimiciv_hosp.d_labitems).
+    description: '[Grain: 1 row per itemid] Master dictionary for all mimiciv_icu
+      event tables (chartevents, inputevents, outputevents, procedureevents, datetimeevents,
+      ingredientevents). Do NOT use d_items for hosp.labevents (which uses mimiciv_hosp.d_labitems).
+      Synonyms: icu item dictionary, itemid lookup, d_items.'
     generation_status: generated
     generation_note: null
     represents:
@@ -5920,8 +5973,8 @@ semantic_layer:
       column_id: 89a400da-4a6a-43bb-9ffe-8efe9b36e25e
     - id: 0bd5d8a2-b192-442c-9be2-dd4ee159b4b3
       name: Links To Event Table
-      description: Name of the event table where data recorded for this item is stored,
-        such as chartevents, inputevents or procedureevents.
+      description: Target ICU event table (chartevents, inputevents, outputevents,
+        procedureevents).
       column_id: f81df49e-f119-4496-9bf7-55eaf040beac
     - id: 371e3857-577f-4cb0-8ddd-fed9f8449879
       name: Category
@@ -5930,8 +5983,7 @@ semantic_layer:
       column_id: 7fbde6c0-5a15-48d9-b509-65da80e10c54
     - id: 5444e89f-4e57-4b65-8a1f-2b2918c0e442
       name: Label
-      description: Full name of the item as displayed to clinicians in the charting
-        system.
+      description: Clinical item label.
       column_id: 4dad62ca-9bb5-46c5-bb32-edb356fbecbd
     - id: 7c24bafe-a949-436f-bda7-cf403a394b0d
       name: High Normal Value
@@ -5954,16 +6006,16 @@ semantic_layer:
       column_id: 0bebc231-6018-403d-917c-dca5b5830e70
     - id: fadd1ca7-c03a-4720-acac-03f0e5cb305c
       name: Item ID
-      description: Integer key uniquely identifying each dictionary item, used by
-        event records to indicate which charted, input, output, procedure or other
-        item was recorded.
+      description: Unique ICU itemid.
       column_id: a85bfa8f-a79e-4a6c-9f01-4daeaf506012
   - id: b08a19e0-3e2f-4ebc-bdff-2fd7d93dc760
     name: ICU Procedure Event
-    description: Start/end timed ICU procedures such as Invasive Ventilation (itemid
-      225792, 60 stays), Intubation (224385, 15 stays), and Non-invasive Ventilation
-      (225794, 8 stays). Join itemid to mimiciv_icu.d_items(itemid). Duration in hours
-      is EXTRACT(EPOCH FROM (endtime - starttime))/3600.0.
+    description: '[Grain: many rows per stay_id (1,468 rows)] Start/end timed ICU
+      procedures such as Invasive Ventilation (itemid 225792, 60 stays), Intubation
+      (224385, 15 stays), and Non-invasive Ventilation (225794, 8 stays). Join itemid
+      to mimiciv_icu.d_items(itemid). Duration in hours is EXTRACT(EPOCH FROM (endtime
+      - starttime))/3600.0. Synonyms: icu procedure, ventilation, intubation, line
+      placement.'
     generation_status: generated
     generation_note: null
     represents:
@@ -5995,7 +6047,7 @@ semantic_layer:
       column_id: 61a4e897-b44b-484b-a739-a3595fa652c3
     - id: 6ece635b-b3b2-4d2e-aa73-666d8bb4a5a2
       name: Start Time
-      description: Date and time at which the procedure or event started.
+      description: Procedure start timestamp.
       column_id: c44dfe95-5925-45fd-995c-c1a76698420f
     - id: 70a5551d-347d-4b41-85fc-f39e3e66c0be
       name: Location Category
@@ -6023,7 +6075,7 @@ semantic_layer:
       column_id: 7deb49b4-7220-4888-886d-becb5fb76669
     - id: b9503aa7-1a01-49d7-8db1-fb05b7b1c9fb
       name: End Time
-      description: Date and time at which the procedure or event finished.
+      description: Procedure end timestamp.
       column_id: 6e25998d-5ad9-4e44-a04f-d64ca492a46b
     - id: cc9bf312-b253-4898-bfd9-50df86c19fe1
       name: Location
@@ -6057,11 +6109,13 @@ semantic_layer:
       column_id: 7d8dfca7-12ce-472c-9457-0906a0c69093
   - id: b80ab580-cd50-4b82-a6f5-fb033b15be9d
     name: ICU Stay
-    description: 'Core ICU stay episode table (1 row per stay_id). Join key is stay_id
-      (and hadm_id to admissions, subject_id to patients). Warning: 26 patients have
-      >1 ICU stay and 9 admissions have >1 ICU stay. Always pre-aggregate child tables
-      (chartevents, inputevents, outputevents, procedureevents) at stay_id grain before
-      joining across multiple child tables.'
+    description: '[Grain: 1 row per stay_id (140 ICU stays across 100 patients)] Core
+      ICU stay episode table (1 row per stay_id). Join key is stay_id (and hadm_id
+      to admissions, subject_id to patients). Warning: 26 patients have >1 ICU stay
+      and 9 admissions have >1 ICU stay. Always pre-aggregate child tables (chartevents,
+      inputevents, outputevents, procedureevents) at stay_id grain before joining
+      across multiple child tables. Synonyms: icu stay, intensive care episode, stay,
+      icustay.'
     generation_status: generated
     generation_note: null
     represents:
@@ -6069,18 +6123,15 @@ semantic_layer:
     columns_attributes:
     - id: 13d1e888-6f1f-4e22-8e5f-f7ecdf0df3bb
       name: ICU Admission Time
-      description: Timestamp, without time zone, marking when the patient entered
-        the ICU.
+      description: ICU admission timestamp (anchor for first-24h windows).
       column_id: 325db044-334f-4b04-ad73-5d839e18c4b8
     - id: 1755d293-28af-489c-86df-e00b69172778
       name: First Care Unit
-      description: Name of the intensive care unit that first received the patient
-        at the start of the stay, e.g. Trauma SICU (TSICU).
+      description: Initial ICU unit (e.g., MICU, SICU, CVICU, CCU).
       column_id: 1c955d37-2a11-4b82-9a98-27c6090dd896
     - id: 6a5308f3-2240-4b56-ab1f-19fb8536c608
       name: Stay ID
-      description: Identifier of a single ICU stay, used to link the stay to its charted
-        observations, inputs, ingredient records and encounter data.
+      description: Unique ICU stay ID. Bridges 1:1 to fhir_r4.fhir_encounter_icu.mimic_stay_id.
       column_id: a6d8ba4f-c24d-4c33-8ae8-7677aa43146b
     - id: 995af512-a1bc-40cc-885f-497943c3a7b9
       name: Last Care Unit
@@ -6089,13 +6140,11 @@ semantic_layer:
       column_id: ff4d947c-6a23-45ec-8bd3-b6c245d6adc7
     - id: cd0bdb1f-d436-4eb3-af0f-165ed4f7db99
       name: Length Of Stay Days
-      description: Length of the ICU stay expressed in fractional days, measured from
-        ICU entry to ICU exit.
+      description: ICU length of stay in fractional days.
       column_id: f9cf30f7-9693-4a3b-b8a9-0c5d10cf701d
     - id: e52d3dbf-b691-49df-aee4-d6e2f5bb344d
       name: ICU Discharge Time
-      description: Timestamp, without time zone, marking when the patient left the
-        ICU.
+      description: ICU discharge timestamp.
       column_id: 5bdf15a8-f1b4-499e-8863-92830fa640a0
   - id: 4ded0024-856d-44c1-84d6-e01f1d96b9ee
     name: Ingredient Event
@@ -6170,9 +6219,10 @@ semantic_layer:
       column_id: 62ed6077-5c53-4fc6-afa9-d188c6e51e9e
   - id: 43ecf316-d94a-489c-86fc-acc58cf8e829
     name: Lab Item Dictionary
-    description: Lookup dictionary for labevents. Always filter fluid = 'Blood' when
-      distinguishing blood labs (e.g., Blood Glucose 50931/50809) from Urine Glucose
-      (51478).
+    description: '[Grain: 1 row per itemid] Lookup dictionary for labevents. Always
+      filter fluid = ''Blood'' when distinguishing blood labs (e.g., Blood Glucose
+      50931/50809) from Urine Glucose (51478). Synonyms: lab dictionary, lab test
+      codes, d_labitems.'
     generation_status: generated
     generation_note: null
     represents:
@@ -6180,18 +6230,15 @@ semantic_layer:
     columns_attributes:
     - id: 20cad4c8-9da3-4c71-877f-ba4a2a5a0f25
       name: Item ID
-      description: Integer key that uniquely identifies each laboratory test definition
-        and links individual lab result events back to the test that was performed.
+      description: Unique lab test code.
       column_id: db8d439d-fc49-4176-bd75-87f4446c04d3
     - id: 46141556-bf34-4e0a-9876-66dd9246a7b1
       name: Label
-      description: Short display name of the test or measurement, typically an analyte
-        or specimen type, such as Alpha-1 or Voided Specimen.
+      description: Lab test name (e.g., Creatinine, Lactate, Hemoglobin, Glucose).
       column_id: bb20cc02-51dc-4960-a091-491b4abba732
     - id: bf73c195-77dd-47ac-859f-5d395f868632
       name: Fluid
-      description: Body fluid or specimen type the test is run on, for example Blood,
-        Urine, Stool, Cerebrospinal Fluid or Other Body Fluid.
+      description: Specimen fluid (Blood, Urine, Other Body Fluid).
       column_id: 7b7e9ee3-6549-47c0-bc99-1617e694e2c4
     - id: e5f1b0c4-2794-4dae-8fe0-dc52409ba4c0
       name: Category
@@ -6200,12 +6247,14 @@ semantic_layer:
       column_id: b8c127bb-ada6-4775-afaa-93e1015ee73e
   - id: b1116120-fa86-4712-84ae-09e62b541735
     name: Laboratory Event
-    description: 'Hospital and outpatient laboratory measurements (107,727 rows).
-      Join itemid to d_labitems (NOT d_items!). Warning: hadm_id can be NULL for outpatient/pre-admission
+    description: '[Grain: many rows per subject_id / hadm_id (high-volume event table)]
+      Hospital and outpatient laboratory measurements (107,727 rows). Join itemid
+      to d_labitems (NOT d_items!). Warning: hadm_id can be NULL for outpatient/pre-admission
       labs, so time-windowed ICU joins (e.g., 7-day KDIGO baseline creatinine) must
       join on subject_id plus charttime bounds. Multiple itemids can share a label
       across fluids (e.g., Blood vs Urine Glucose), so always check d_labitems.fluid
-      = ''Blood'' when querying serum/blood labs.'
+      = ''Blood'' when querying serum/blood labs. Synonyms: lab result, lab value,
+      blood test, creatinine, lactate.'
     generation_status: generated
     generation_note: null
     represents:
@@ -6218,8 +6267,7 @@ semantic_layer:
       column_id: 62373501-5d68-4d30-b8e4-aabf1d1e1ddc
     - id: 1946933c-fb4a-4a6a-a5ab-ca0540f329be
       name: Numeric Result Value
-      description: Numeric version of the result for quantitative analysis, populated
-        only when the result is a number.
+      description: Numeric lab measurement (DOUBLE PRECISION); ignore NULLs when aggregating.
       column_id: f34f831d-a512-4d94-93db-1bc9b20781ce
     - id: 19fa0867-5e68-4c45-a764-d52d5df11719
       name: Chart Time
@@ -6242,8 +6290,7 @@ semantic_layer:
       column_id: 8862fad8-d108-48c4-a5fa-7c060d45f0c6
     - id: 72ff51a4-2a22-46c7-9350-e033aaea57b3
       name: Abnormal Flag
-      description: Marker set to 'abnormal' when the result falls outside the reference
-        range; otherwise blank.
+      description: Abnormal flag ('abnormal' when out of reference range).
       column_id: b8cdc402-035d-441d-a5a9-fea51b0bef75
     - id: 8bdc8926-1c72-4d76-9de0-8b83b8fc9dbd
       name: Reference Range Lower
@@ -6252,8 +6299,7 @@ semantic_layer:
       column_id: 1ce2fb21-a7e0-48de-a8a9-3642d98f6292
     - id: b623c3fe-116d-4d77-a7a4-edb780da7acb
       name: Value Unit Of Measure
-      description: Unit in which the result is measured, such as %, mg/dL, K/uL, mEq/L
-        or IU/L.
+      description: Lab measurement unit (e.g. mg/dL, mmol/L, K/uL).
       column_id: 31ed2c50-6a5d-4f4b-92bb-870cad1bad03
     - id: bc251cb1-914e-46f4-a231-c5240165bd75
       name: specimenId
@@ -6331,9 +6377,10 @@ semantic_layer:
       column_id: 7cac2ebc-fa42-4674-b530-976ea45b6de1
   - id: a9be0ca1-53dc-4a91-83aa-0614ab738f29
     name: Medication Prescription
-    description: Inpatient medication orders per admission (drug, drug_type, starttime,
-      stoptime, route, dose_val_rx, dose_unit_rx). Join key is hadm_id. Aggregate
-      before joining to icustays.
+    description: '[Grain: many rows per hadm_id] Inpatient medication orders per admission
+      (drug, drug_type, starttime, stoptime, route, dose_val_rx, dose_unit_rx). Join
+      key is hadm_id. Aggregate before joining to icustays. Synonyms: prescription,
+      medication order, inpatient drug, antibiotic order.'
     generation_status: generated
     generation_note: null
     represents:
@@ -6382,8 +6429,7 @@ semantic_layer:
       column_id: 7b50c590-8a22-4f78-b144-2df5cab32ceb
     - id: 5f5d35a9-957f-4da2-b04d-dfec176e6d66
       name: Drug
-      description: Name of the medication or product being ordered, such as insulin
-        or aspirin.
+      description: Medication name as ordered.
       column_id: 5d17af07-dbc4-4bc1-b9d8-ab9975a1a03e
     - id: 71887067-88fe-4306-b372-4008e9ffd4e5
       name: Prescribed Dosage Form
@@ -6416,8 +6462,7 @@ semantic_layer:
       column_id: 02164c5d-f805-436d-b215-d66c2eb61514
     - id: e418248f-b59d-480c-a296-b350f861e521
       name: Route Of Administration
-      description: Abbreviated code for how the prescribed medication is delivered
-        to the patient, such as IV, SC, PO, PO/NG or IH.
+      description: Administration route (IV, PO, SC, etc.).
       column_id: 79480575-4429-4e88-8e14-ac9050a0b0bb
     - id: ee746a50-a81e-4ca1-a64f-012b487bbb1e
       name: Dispensed Form Value
@@ -6426,9 +6471,14 @@ semantic_layer:
       column_id: 46de87eb-b693-473f-adb4-1e34d8bb8b3e
   - id: 406264bd-7f2e-42c8-9b7d-4108d978211d
     name: Microbiology Culture Event
-    description: Microbiology specimen cultures, isolated organisms (org_name), and
-      antibiotic susceptibility tests (ab_name, interpretation). Positive organism
-      cultures have org_name IS NOT NULL.
+    description: '[Grain: many susceptibility rows per isolate (1 isolate per DISTINCT
+      (micro_specimen_id, isolate_num))] Microbiology specimen cultures, isolated
+      organisms (org_name), and antibiotic susceptibility tests (ab_name, interpretation).
+      Positive organism cultures have org_name IS NOT NULL. CRITICAL GRAIN RULE: a
+      single isolated organism fans out across multiple antibiotic susceptibility
+      rows, so isolate counts MUST use COUNT(DISTINCT (micro_specimen_id, isolate_num))
+      rather than COUNT(*). Synonyms: culture, microbiology, organism, blood culture,
+      susceptibility.'
     generation_status: generated
     generation_note: null
     represents:
@@ -6451,8 +6501,8 @@ semantic_layer:
       column_id: 2db50a02-6d53-47e3-8397-bf23c39b3261
     - id: 2b479ce3-60c8-4f1e-8785-1a6c904cac6e
       name: Interpretation
-      description: 'Single-letter susceptibility category for the organism against
-        the antibiotic: S (susceptible), R (resistant), or I (intermediate).'
+      description: Susceptibility interpretation ('S' sensitive, 'R' resistant, 'I'
+        intermediate).
       column_id: 3b643e33-8f0d-4e84-bc4e-d1e1b662b484
     - id: 30285399-7f9d-4bce-8fd4-9c447339df7c
       name: orderProviderId
@@ -6461,13 +6511,11 @@ semantic_layer:
       column_id: 1ffb8127-b50f-4e05-816e-cbc257afc415
     - id: 48faf4fa-dc26-46be-80f4-a4e57018b32e
       name: Organism Name
-      description: Name of the organism grown in the culture, or a status such as
-        cancelled.
+      description: Isolated organism name; NULL when culture showed no growth.
       column_id: eaee321c-30d2-4811-b77e-bde868d181ea
     - id: 55d28695-c779-4167-9d50-7271bb21871c
       name: Isolate Number
-      description: Number distinguishing separate isolates of an organism within a
-        test.
+      description: Isolate sequence number within micro_specimen_id.
       column_id: 06c0b828-d895-4db6-a2dd-2f12b000a7fc
     - id: 60943ddf-4ccf-456e-98c7-f0479da949bf
       name: orgItemid
@@ -6495,8 +6543,7 @@ semantic_layer:
       column_id: 0afef5f9-6683-4427-b6a0-70d32cd16b9e
     - id: 9f8743d8-807b-4ff5-ab2a-da5e2a08785b
       name: Specimen Type Description
-      description: Text label for the specimen type collected, for example blood culture,
-        stool or MRSA screen.
+      description: Specimen type (e.g., BLOOD CULTURE, URINE, SPUTUM).
       column_id: 124dad4c-eca0-4d73-9f8d-a7caa5f796eb
     - id: acf04388-71ea-4d24-9344-87b408e6fd33
       name: Test Sequence
@@ -6515,8 +6562,8 @@ semantic_layer:
       column_id: 0cfbea0b-557c-4ad2-97c8-8720b842c743
     - id: b767418d-878c-4869-ab26-6f5dca09b082
       name: microSpecimenId
-      description: Identifies the collected specimen sent for culture and testing;
-        multiple test records can share one specimen.
+      description: Unique specimen identifier; combine with isolate_num to identify
+        distinct isolates.
       column_id: 477a360e-22b4-414b-bd81-230ee7261181
     - id: c96e6f63-8460-442a-9bd9-9ca6d1ce3aea
       name: testItemid
@@ -6577,10 +6624,11 @@ semantic_layer:
       column_id: 811be0fe-5977-4755-9d07-90d6669614f4
   - id: dd8dd87c-d010-4b04-844f-0078d1f9017a
     name: Patient
-    description: 'De-identified patient master table. Join key is subject_id. Warning:
-      joining directly to admissions or icustays fans out 1-to-many (48 patients have
-      multiple admissions; 26 have multiple ICU stays). Patient-level mortality must
-      anchor on first ICU stay or distinct subject_id.'
+    description: '[Grain: 1 row per subject_id] De-identified patient master table.
+      Join key is subject_id. Warning: joining directly to admissions or icustays
+      fans out 1-to-many (48 patients have multiple admissions; 26 have multiple ICU
+      stays). Patient-level mortality must anchor on first ICU stay or distinct subject_id.
+      Synonyms: patient, subject, demographics, mortality anchor.'
     generation_status: generated
     generation_note: null
     represents:
@@ -6588,8 +6636,7 @@ semantic_layer:
     columns_attributes:
     - id: 09392f1a-7976-43f9-b4c1-f0e560c59b03
       name: Subject ID
-      description: De-identified integer key for a patient, used across clinical tables
-        to link admissions, events, diagnoses and other records to the same individual.
+      description: Unique patient identifier across hosp, icu, and fhir_r4.fhir_patient.mimic_subject_id.
       column_id: c8cba6ff-55cf-4a82-905a-2c4f25fe3cf0
     - id: 62002ccc-3868-4622-9037-28cafcb77cff
       name: Anchor Year
@@ -6599,8 +6646,7 @@ semantic_layer:
       column_id: 0a3da4f5-2c18-47e0-8733-f8a0881e804f
     - id: 9dba0b32-9773-465b-b36c-a5f4cc9f4302
       name: Gender
-      description: 'Patient''s recorded gender, stored as a single-letter code: M
-        for male or F for female.'
+      description: Biological sex recorded in MIMIC-IV hosp ('M' or 'F').
       column_id: 58822a54-8bc4-4281-9c2e-a067806c151d
     - id: c39d72b8-e6b9-46a8-af59-657e2bb6a762
       name: Anchor Year Group
@@ -6609,13 +6655,12 @@ semantic_layer:
       column_id: 2b719e6c-b437-4c91-9d5d-49e587e6da82
     - id: ca71875b-8e93-417e-a235-7635ee335fd7
       name: Date Of Death
-      description: Date the patient died, if known, shifted consistently with other
-        de-identified dates; blank when no death was recorded.
+      description: Date of death (DATE) up to 1 year post-discharge; NULL if alive
+        in follow-up window.
       column_id: ad89a6c5-8670-41af-9437-849f1f230a6d
     - id: dfa942a0-ce39-4354-9c15-d9e8d407b039
       name: Anchor Age
-      description: Patient's age in whole years during the anchor year, serving as
-        the baseline for deriving age at later hospital stays.
+      description: De-identified age in years at anchor_year.
       column_id: df8337c6-a2b1-45e6-a25e-15b4a3b412c9
   - id: e5a1d8b6-6f13-405b-b993-5b657adeb5ad
     name: Pharmacy Order
@@ -7113,33 +7158,73 @@ semantic_layer:
     use_in_join_paths: true
   sql_attributes:
     manual:
+    - id: ab171958-8834-46ec-a2bc-4df87714b372
+      name: ed_admitting_encounter_to_icu_bridge
+      description: Canonical 1:1 stay_id cross-schema bridge linking mimiciv_icu.icustays
+        to the admitting FHIR R4 Emergency Department visit via fhir_encounter. Resolves
+        multi-ED-per-admission fan-out using DISTINCT ON (fe.mimic_hadm_id) prioritizing
+        discharge_disposition = 'ADMITTED' and the latest period_start (77 unique
+        ICU stays, zero duplicate stay_ids).
+      sql: "WITH ed_admitting AS (\n    SELECT DISTINCT ON (fe.mimic_hadm_id)\n  \
+        \         fe.mimic_hadm_id AS hadm_id,\n           fe.fhir_id AS hosp_encounter_fhir_id,\n\
+        \           fed.fhir_id AS ed_encounter_fhir_id,\n           fed.admit_source,\n\
+        \           fed.discharge_disposition,\n           fed.period_start,\n   \
+        \        fed.period_end\n    FROM fhir_r4.fhir_encounter fe\n    JOIN fhir_r4.fhir_encounter_ed\
+        \ fed\n      ON fed.part_of_encounter_fhir_id = fe.fhir_id\n    WHERE fe.mimic_hadm_id\
+        \ IS NOT NULL\n    ORDER BY fe.mimic_hadm_id,\n             (fed.discharge_disposition\
+        \ = 'ADMITTED') DESC,\n             fed.period_start DESC,\n             fed.fhir_id\
+        \ ASC\n)\nSELECT i.stay_id,\n       i.hadm_id,\n       ea.ed_encounter_fhir_id,\n\
+        \       ea.admit_source,\n       ea.discharge_disposition,\n       ROUND(\n\
+        \           (EXTRACT(EPOCH FROM (ea.period_end - ea.period_start)) / 3600.0)::numeric,\n\
+        \           2\n       ) AS ed_duration_hours\nFROM mimiciv_icu.icustays i\n\
+        JOIN ed_admitting ea ON i.hadm_id = ea.hadm_id\nORDER BY i.stay_id"
+      sql_column_is:
+      - a6d8ba4f-c24d-4c33-8ae8-7677aa43146b
+      - 270f1b71-f669-4d7a-925e-226d28ebc54d
+      - 239de775-0ecc-422a-b1ea-927d91b244a6
+      - e304c980-31a8-401e-989f-915dafb76e1c
+      - ca1ae431-eeb6-419f-b726-6d7aeff6ce9f
+      - a9ebf871-eb6a-4f2a-be2e-435ff4105986
+      - 5f34224f-1bf4-4b8f-8e26-717fd5834144
+      - 18f11d9f-5bfd-4a61-9da0-73dddd3780ce
+      - 76f5b5f2-6d37-4c97-92d9-75b9bc1f2771
+      - d9b29975-b2ff-4275-ba88-fc5a980352c1
+      term_id: bc3d0efb-acab-4852-ad9f-dc81710178f6
     - id: 71ad8855-b33a-4931-b295-f682c984fbc8
       name: ed_to_icu_triage_shock_index
-      description: Cross-schema ED-to-ICU Shock Index computed from FHIR R4 ED triage
-        vital signs (mean Heart Rate LOINC '8867-4' divided by mean Systolic BP LOINC
-        '8480-6', filtering value_num > 0) reconciled via fhir_encounter_ed -> fhir_encounter
-        -> mimiciv_icu.icustays.
-      sql: "WITH ed_hr AS (\n    SELECT encounter_fhir_id, AVG(value_num) AS mean_hr\n\
+      description: Cross-schema ED-to-ICU Shock Index at strict 1-row-per-stay_id
+        grain (69 unique ICU stays), computed from FHIR R4 ED triage vital signs (mean
+        Heart Rate LOINC '8867-4' divided by mean Systolic BP LOINC '8480-6', filtering
+        value_num > 0) over the admitting ED encounter resolved via DISTINCT ON (fe.mimic_hadm_id)
+        prioritizing discharge_disposition = 'ADMITTED'.
+      sql: "WITH ed_admitting AS (\n    SELECT DISTINCT ON (fe.mimic_hadm_id)\n  \
+        \         fe.mimic_hadm_id AS hadm_id,\n           fed.fhir_id AS ed_encounter_fhir_id\n\
+        \    FROM fhir_r4.fhir_encounter fe\n    JOIN fhir_r4.fhir_encounter_ed fed\n\
+        \      ON fed.part_of_encounter_fhir_id = fe.fhir_id\n    WHERE fe.mimic_hadm_id\
+        \ IS NOT NULL\n    ORDER BY fe.mimic_hadm_id,\n             (fed.discharge_disposition\
+        \ = 'ADMITTED') DESC,\n             fed.period_start DESC,\n             fed.fhir_id\
+        \ ASC\n),\ned_hr AS (\n    SELECT encounter_fhir_id, AVG(value_num) AS mean_hr\n\
         \    FROM fhir_r4.fhir_observation_vitals_ed\n    WHERE loinc_code = '8867-4'\
         \ AND value_num > 0\n    GROUP BY encounter_fhir_id\n),\ned_sbp AS (\n   \
         \ SELECT encounter_fhir_id, AVG(value_num) AS mean_sbp\n    FROM fhir_r4.fhir_observation_vitals_ed\n\
         \    WHERE loinc_code = '8480-6' AND value_num > 0\n    GROUP BY encounter_fhir_id\n\
         )\nSELECT i.stay_id,\n       ROUND((hr.mean_hr / sbp.mean_sbp)::numeric, 2)\
-        \ AS ed_shock_index\nFROM mimiciv_icu.icustays i\nJOIN fhir_r4.fhir_encounter\
-        \ fe ON i.hadm_id = fe.mimic_hadm_id\nJOIN fhir_r4.fhir_encounter_ed fed ON\
-        \ fed.part_of_encounter_fhir_id = fe.fhir_id\nJOIN ed_hr hr ON hr.encounter_fhir_id\
-        \ = fed.fhir_id\nJOIN ed_sbp sbp ON sbp.encounter_fhir_id = fed.fhir_id\n\
-        ORDER BY i.stay_id"
+        \ AS ed_shock_index\nFROM mimiciv_icu.icustays i\nJOIN ed_admitting ea ON\
+        \ i.hadm_id = ea.hadm_id\nJOIN ed_hr hr ON hr.encounter_fhir_id = ea.ed_encounter_fhir_id\n\
+        JOIN ed_sbp sbp ON sbp.encounter_fhir_id = ea.ed_encounter_fhir_id\nORDER\
+        \ BY i.stay_id"
       sql_column_is:
-      - e475fd19-1655-44e1-beda-56e61326d57f
-      - 270f1b71-f669-4d7a-925e-226d28ebc54d
+      - a6d8ba4f-c24d-4c33-8ae8-7677aa43146b
+      - aa8fa0f9-5f4d-4a04-a2fe-1219be6cf5d2
       - 287b56ad-400d-4733-90f8-b1309203984f
+      - 270f1b71-f669-4d7a-925e-226d28ebc54d
       - 239de775-0ecc-422a-b1ea-927d91b244a6
       - a9ebf871-eb6a-4f2a-be2e-435ff4105986
-      - aa8fa0f9-5f4d-4a04-a2fe-1219be6cf5d2
+      - ca1ae431-eeb6-419f-b726-6d7aeff6ce9f
+      - e475fd19-1655-44e1-beda-56e61326d57f
       - 5f34224f-1bf4-4b8f-8e26-717fd5834144
-      - a6d8ba4f-c24d-4c33-8ae8-7677aa43146b
       - 76f5b5f2-6d37-4c97-92d9-75b9bc1f2771
+      - d9b29975-b2ff-4275-ba88-fc5a980352c1
       term_id: 09d11a89-0594-45e6-82f4-4d9595b4838c
     - id: a28f0eda-f365-4804-ad0a-ec352ed4edf6
       name: first_24h_net_fluid_balance_ml
@@ -7161,16 +7246,16 @@ semantic_layer:
         \ intake_24h in24 ON i.stay_id = in24.stay_id\nJOIN output_24h out24 ON i.stay_id\
         \ = out24.stay_id\nORDER BY i.stay_id"
       sql_column_is:
-      - f6ef099e-46b9-4133-81b6-5695cd8787a6
-      - acac2e02-360d-48ca-8607-0895a3e8b187
-      - f7f269ff-cb51-4763-95db-231be4cfb218
-      - 325db044-334f-4b04-ad73-5d839e18c4b8
-      - 1202b69d-6497-48f5-801f-7dc47d152547
       - a6d8ba4f-c24d-4c33-8ae8-7677aa43146b
+      - f7f269ff-cb51-4763-95db-231be4cfb218
       - a344da41-0655-493c-8b96-f316500ef3f0
-      - 92b38057-cb48-4113-ae6c-5ea49833c295
       - 98f05020-bdb3-4ab6-a3f7-1dba474a6b67
+      - acac2e02-360d-48ca-8607-0895a3e8b187
+      - 325db044-334f-4b04-ad73-5d839e18c4b8
+      - 92b38057-cb48-4113-ae6c-5ea49833c295
       - 16683c56-e155-4617-9b28-6671aca4aa60
+      - 1202b69d-6497-48f5-801f-7dc47d152547
+      - f6ef099e-46b9-4133-81b6-5695cd8787a6
       term_id: b80ab580-cd50-4b82-a6f5-fb033b15be9d
     - id: 7b7861f6-c9c2-44da-953d-b41bab5578a1
       name: first_24h_peak_lactate_mmol_l
@@ -7183,23 +7268,30 @@ semantic_layer:
         \ AND le.charttime >= i.intime\n AND le.charttime < i.intime + INTERVAL '24\
         \ hours'\nGROUP BY i.stay_id\nORDER BY i.stay_id"
       sql_column_is:
+      - a6d8ba4f-c24d-4c33-8ae8-7677aa43146b
       - cbbe3a10-823d-4ecd-a41c-223b06692e4a
-      - 83ae8048-1565-4647-b68e-150bff2390ce
       - 5e2ee9db-7acd-4c16-b18e-daa9db044c82
       - 325db044-334f-4b04-ad73-5d839e18c4b8
       - f34f831d-a512-4d94-93db-1bc9b20781ce
-      - a6d8ba4f-c24d-4c33-8ae8-7677aa43146b
+      - 83ae8048-1565-4647-b68e-150bff2390ce
       - e807387f-19bf-409b-9aeb-c9d9028ff4a4
       term_id: b80ab580-cd50-4b82-a6f5-fb033b15be9d
     - id: ea20dcae-8a7f-4157-9fdc-baa67b28ff84
       name: first_24h_weight_normalized_urine_output_ml_kg_hr
-      description: 'First-24h weight-normalized urine output (mL/kg/hr) per ICU stay:
-        total 24-hour outputevents (valueuom = ''ml'') divided by (Admission Weight
-        Kg chartevents.itemid = 226512 * 24.0).'
-      sql: "WITH uo_24h AS (\n    SELECT i.stay_id,\n           SUM(oe.value) AS total_uo_ml\n\
-        \    FROM mimiciv_icu.icustays i\n    JOIN mimiciv_icu.outputevents oe\n \
-        \     ON i.stay_id = oe.stay_id\n     AND LOWER(oe.valueuom) = 'ml'\n    \
-        \ AND oe.charttime >= i.intime\n     AND oe.charttime < i.intime + INTERVAL\
+      description: 'First-24h weight-normalized true urine output (mL/kg/hr) per ICU
+        stay: sums canonical MIT-LCP urine outputevents itemids (226559, 226560, 226561,
+        226584, 226563, 226564, 226565, 226567, 226557, 226558, 227488, 227489) subtracting
+        GU irrigant 227488, using LEFT JOIN + COALESCE(..., 0) so anuric stays are
+        retained, divided by (stay-mean Admission Weight Kg chartevents.itemid = 226512
+        * 24.0).'
+      sql: "WITH uo_24h AS (\n    SELECT i.stay_id,\n           COALESCE(SUM(\n  \
+        \             CASE\n                   WHEN oe.itemid = 227488 THEN -oe.value\n\
+        \                   ELSE oe.value\n               END\n           ), 0) AS\
+        \ total_uo_ml\n    FROM mimiciv_icu.icustays i\n    LEFT JOIN mimiciv_icu.outputevents\
+        \ oe\n      ON i.stay_id = oe.stay_id\n     AND oe.itemid IN (\n         226559,\
+        \ 226560, 226561, 226584, 226563, 226564,\n         226565, 226567, 226557,\
+        \ 226558, 227488, 227489\n     )\n     AND LOWER(oe.valueuom) = 'ml'\n   \
+        \  AND oe.charttime >= i.intime\n     AND oe.charttime < i.intime + INTERVAL\
         \ '24 hours'\n    GROUP BY i.stay_id\n),\nwt AS (\n    SELECT stay_id,\n \
         \          AVG(valuenum) AS weight_kg\n    FROM mimiciv_icu.chartevents\n\
         \    WHERE itemid = 226512 AND valuenum > 0\n    GROUP BY stay_id\n)\nSELECT\
@@ -7207,15 +7299,16 @@ semantic_layer:
         \ 2)\n           AS uo_ml_kg_hr\nFROM uo_24h u\nJOIN wt w ON u.stay_id = w.stay_id\n\
         ORDER BY u.stay_id"
       sql_column_is:
-      - f6ef099e-46b9-4133-81b6-5695cd8787a6
-      - 1635dd94-425f-40cb-9ebd-27b9e4c1db5c
-      - acac2e02-360d-48ca-8607-0895a3e8b187
-      - 097974ee-0a38-4eb6-99e2-c9e4eea00cd0
-      - 325db044-334f-4b04-ad73-5d839e18c4b8
-      - 1202b69d-6497-48f5-801f-7dc47d152547
       - a6d8ba4f-c24d-4c33-8ae8-7677aa43146b
+      - 2b413710-bd0b-4e57-a923-8cb6d8233eec
+      - acac2e02-360d-48ca-8607-0895a3e8b187
+      - 325db044-334f-4b04-ad73-5d839e18c4b8
+      - 097974ee-0a38-4eb6-99e2-c9e4eea00cd0
+      - 1635dd94-425f-40cb-9ebd-27b9e4c1db5c
       - 92b38057-cb48-4113-ae6c-5ea49833c295
+      - 1202b69d-6497-48f5-801f-7dc47d152547
       - 318fe921-0c48-4b75-b827-5d06bfc94f66
+      - f6ef099e-46b9-4133-81b6-5695cd8787a6
       term_id: b80ab580-cd50-4b82-a6f5-fb033b15be9d
     - id: 138e3fd8-5a30-4e48-b3c8-8fb64dc198ab
       name: icu_30d_readmission_flag
@@ -7229,9 +7322,9 @@ semantic_layer:
         \ <= prev_outtime + INTERVAL '30 days')\n           AS readmission_30d_flag\n\
         FROM ordered_stays\nORDER BY stay_id"
       sql_column_is:
+      - a6d8ba4f-c24d-4c33-8ae8-7677aa43146b
       - 325db044-334f-4b04-ad73-5d839e18c4b8
       - e807387f-19bf-409b-9aeb-c9d9028ff4a4
-      - a6d8ba4f-c24d-4c33-8ae8-7677aa43146b
       - 5bdf15a8-f1b4-499e-8863-92830fa640a0
       term_id: b80ab580-cd50-4b82-a6f5-fb033b15be9d
     - id: 74c14e0a-78c7-42f2-836a-06e7d3323b5c
@@ -7245,10 +7338,10 @@ semantic_layer:
         \ IS NOT NULL\n  AND pe.endtime > pe.starttime\nGROUP BY pe.stay_id\nORDER\
         \ BY pe.stay_id"
       sql_column_is:
-      - 73734a1c-dad7-483e-89ee-2edb066e2a95
       - 6e25998d-5ad9-4e44-a04f-d64ca492a46b
       - b3c829e5-8635-4364-9fac-24e700ea6ec4
       - c44dfe95-5925-45fd-995c-c1a76698420f
+      - 73734a1c-dad7-483e-89ee-2edb066e2a95
       term_id: b08a19e0-3e2f-4ebc-bdff-2fd7d93dc760
     - id: a505ee17-b7c0-460d-8353-c72f3f2e261a
       name: kdigo_creatinine_aki_flag
@@ -7271,14 +7364,14 @@ semantic_layer:
         \           AS kdigo_creatinine_aki_flag\nFROM cr_windows\nGROUP BY stay_id\n\
         ORDER BY stay_id"
       sql_column_is:
+      - a6d8ba4f-c24d-4c33-8ae8-7677aa43146b
       - cbbe3a10-823d-4ecd-a41c-223b06692e4a
-      - 5bdf15a8-f1b4-499e-8863-92830fa640a0
-      - 83ae8048-1565-4647-b68e-150bff2390ce
       - 5e2ee9db-7acd-4c16-b18e-daa9db044c82
       - 325db044-334f-4b04-ad73-5d839e18c4b8
       - f34f831d-a512-4d94-93db-1bc9b20781ce
-      - a6d8ba4f-c24d-4c33-8ae8-7677aa43146b
+      - 83ae8048-1565-4647-b68e-150bff2390ce
       - e807387f-19bf-409b-9aeb-c9d9028ff4a4
+      - 5bdf15a8-f1b4-499e-8863-92830fa640a0
       term_id: b80ab580-cd50-4b82-a6f5-fb033b15be9d
     - id: dfaf8bd9-5473-4cf1-919c-4edf722f0ebe
       name: normalized_vasopressor_nee_mcg_kg_min
@@ -7298,11 +7391,11 @@ semantic_layer:
         \  AND ie.rate IS NOT NULL\nGROUP BY ie.stay_id, ie.itemid, di.label\nORDER\
         \ BY ie.stay_id, ie.itemid"
       sql_column_is:
-      - 7a1848b7-6b5e-4390-8ce5-8ba6cde1255a
       - 3eac59b6-3c62-4a06-ab17-15a360e07d75
-      - 4dad62ca-9bb5-46c5-bb32-edb356fbecbd
-      - a85bfa8f-a79e-4a6c-9f01-4daeaf506012
       - 16683c56-e155-4617-9b28-6671aca4aa60
+      - a85bfa8f-a79e-4a6c-9f01-4daeaf506012
+      - 4dad62ca-9bb5-46c5-bb32-edb356fbecbd
+      - 7a1848b7-6b5e-4390-8ce5-8ba6cde1255a
       term_id: d93652c7-4b78-4211-90cf-a1a6b4c4414c
     - id: 44e0a4db-41b6-4945-866f-3f9bccb16bf5
       name: patient_first_stay_28d_mortality
@@ -7317,18 +7410,19 @@ semantic_layer:
         \          AS mortality_28d_flag\nFROM index_icu idx\nJOIN mimiciv_hosp.patients\
         \ p ON idx.subject_id = p.subject_id\nORDER BY idx.subject_id"
       sql_column_is:
-      - ad89a6c5-8670-41af-9437-849f1f230a6d
+      - a6d8ba4f-c24d-4c33-8ae8-7677aa43146b
       - c8cba6ff-55cf-4a82-905a-2c4f25fe3cf0
       - 325db044-334f-4b04-ad73-5d839e18c4b8
-      - a6d8ba4f-c24d-4c33-8ae8-7677aa43146b
+      - ad89a6c5-8670-41af-9437-849f1f230a6d
       - e807387f-19bf-409b-9aeb-c9d9028ff4a4
       term_id: dd8dd87c-d010-4b04-844f-0078d1f9017a
     - id: 4723a144-aba7-449a-90df-fa32d7674cd1
       name: sepsis_icu_cohort_flag
-      description: Flags ICU stays with clinically documented Sepsis or Septic Shock
-        (ICD diagnosis matching 'sepsis' or 'septic shock' via d_icd_diagnoses) alongside
-        IV antibiotic administration ('08-Antibiotics (IV)') and microbiology cultures
-        at stay_id grain.
+      description: Flags ICU stays with administrative ICD-Coded Sepsis or Septic
+        Shock (billing ICD diagnosis matching 'sepsis' or 'septic shock' via d_icd_diagnoses,
+        distinct from physiological Sepsis-3 SOFA criteria) alongside IV antibiotic
+        administration ('08-Antibiotics (IV)') and microbiology cultures at stay_id
+        grain.
       sql: "WITH sepsis_hadms AS (\n    SELECT DISTINCT d.hadm_id\n    FROM mimiciv_hosp.diagnoses_icd\
         \ d\n    JOIN mimiciv_hosp.d_icd_diagnoses dd\n      ON d.icd_code = dd.icd_code\
         \ AND d.icd_version = dd.icd_version\n    WHERE LOWER(dd.long_title) LIKE\
@@ -7343,49 +7437,88 @@ semantic_layer:
         \ abx ON i.stay_id = abx.stay_id\nLEFT JOIN culture_hadms ch ON i.hadm_id\
         \ = ch.hadm_id\nORDER BY i.stay_id"
       sql_column_is:
-      - f268e835-a4d5-4d76-950d-417230a9d0fc
-      - 52ac90fc-0820-4f16-8891-59655fc956bc
-      - 239de775-0ecc-422a-b1ea-927d91b244a6
-      - 43d2b6a8-d7b5-4f1a-b2c3-6dd7c7d4778b
-      - 10e79ae4-85c7-4462-a197-68aabd36b2b0
-      - 792e0c57-4b11-4f8c-a04d-d40380acac4c
       - a6d8ba4f-c24d-4c33-8ae8-7677aa43146b
-      - 936db1d0-db85-47d5-81c3-918a93bf924e
-      - db917da3-b443-4d8d-b80a-9250fdf85c54
-      - 16683c56-e155-4617-9b28-6671aca4aa60
+      - 239de775-0ecc-422a-b1ea-927d91b244a6
       - 4e08eeaa-6631-4d7c-b6a6-a745e2dd53ad
+      - 792e0c57-4b11-4f8c-a04d-d40380acac4c
+      - f268e835-a4d5-4d76-950d-417230a9d0fc
+      - 43d2b6a8-d7b5-4f1a-b2c3-6dd7c7d4778b
+      - 16683c56-e155-4617-9b28-6671aca4aa60
+      - db917da3-b443-4d8d-b80a-9250fdf85c54
+      - 936db1d0-db85-47d5-81c3-918a93bf924e
+      - 10e79ae4-85c7-4462-a197-68aabd36b2b0
+      - 52ac90fc-0820-4f16-8891-59655fc956bc
       term_id: b80ab580-cd50-4b82-a6f5-fb033b15be9d
     table: []
     sql: []
     bridge_table: []
   custom_analyses:
+  - id: 9ee6b69d-1d32-4624-8c5f-f09f669de6e3
+    name: ed_admitting_encounter_to_icu_bridge
+    description: Canonical 1:1 stay_id cross-schema bridge linking mimiciv_icu.icustays
+      to the admitting FHIR R4 Emergency Department visit via fhir_encounter. Resolves
+      multi-ED-per-admission fan-out using DISTINCT ON (fe.mimic_hadm_id) prioritizing
+      discharge_disposition = 'ADMITTED' and the latest period_start (77 unique ICU
+      stays, zero duplicate stay_ids).
+    sql: "WITH ed_admitting AS (\n    SELECT DISTINCT ON (fe.mimic_hadm_id)\n    \
+      \       fe.mimic_hadm_id AS hadm_id,\n           fe.fhir_id AS hosp_encounter_fhir_id,\n\
+      \           fed.fhir_id AS ed_encounter_fhir_id,\n           fed.admit_source,\n\
+      \           fed.discharge_disposition,\n           fed.period_start,\n     \
+      \      fed.period_end\n    FROM fhir_r4.fhir_encounter fe\n    JOIN fhir_r4.fhir_encounter_ed\
+      \ fed\n      ON fed.part_of_encounter_fhir_id = fe.fhir_id\n    WHERE fe.mimic_hadm_id\
+      \ IS NOT NULL\n    ORDER BY fe.mimic_hadm_id,\n             (fed.discharge_disposition\
+      \ = 'ADMITTED') DESC,\n             fed.period_start DESC,\n             fed.fhir_id\
+      \ ASC\n)\nSELECT i.stay_id,\n       i.hadm_id,\n       ea.ed_encounter_fhir_id,\n\
+      \       ea.admit_source,\n       ea.discharge_disposition,\n       ROUND(\n\
+      \           (EXTRACT(EPOCH FROM (ea.period_end - ea.period_start)) / 3600.0)::numeric,\n\
+      \           2\n       ) AS ed_duration_hours\nFROM mimiciv_icu.icustays i\n\
+      JOIN ed_admitting ea ON i.hadm_id = ea.hadm_id\nORDER BY i.stay_id"
+    sql_column_is:
+    - a6d8ba4f-c24d-4c33-8ae8-7677aa43146b
+    - 270f1b71-f669-4d7a-925e-226d28ebc54d
+    - 239de775-0ecc-422a-b1ea-927d91b244a6
+    - e304c980-31a8-401e-989f-915dafb76e1c
+    - ca1ae431-eeb6-419f-b726-6d7aeff6ce9f
+    - a9ebf871-eb6a-4f2a-be2e-435ff4105986
+    - 5f34224f-1bf4-4b8f-8e26-717fd5834144
+    - 18f11d9f-5bfd-4a61-9da0-73dddd3780ce
+    - 76f5b5f2-6d37-4c97-92d9-75b9bc1f2771
+    - d9b29975-b2ff-4275-ba88-fc5a980352c1
   - id: eccbfc6e-d6cf-4f9c-b2ee-b33fbd7bf168
     name: ed_to_icu_triage_shock_index
-    description: Cross-schema ED-to-ICU Shock Index computed from FHIR R4 ED triage
-      vital signs (mean Heart Rate LOINC '8867-4' divided by mean Systolic BP LOINC
-      '8480-6', filtering value_num > 0) reconciled via fhir_encounter_ed -> fhir_encounter
-      -> mimiciv_icu.icustays.
-    sql: "WITH ed_hr AS (\n    SELECT encounter_fhir_id, AVG(value_num) AS mean_hr\n\
+    description: Cross-schema ED-to-ICU Shock Index at strict 1-row-per-stay_id grain
+      (69 unique ICU stays), computed from FHIR R4 ED triage vital signs (mean Heart
+      Rate LOINC '8867-4' divided by mean Systolic BP LOINC '8480-6', filtering value_num
+      > 0) over the admitting ED encounter resolved via DISTINCT ON (fe.mimic_hadm_id)
+      prioritizing discharge_disposition = 'ADMITTED'.
+    sql: "WITH ed_admitting AS (\n    SELECT DISTINCT ON (fe.mimic_hadm_id)\n    \
+      \       fe.mimic_hadm_id AS hadm_id,\n           fed.fhir_id AS ed_encounter_fhir_id\n\
+      \    FROM fhir_r4.fhir_encounter fe\n    JOIN fhir_r4.fhir_encounter_ed fed\n\
+      \      ON fed.part_of_encounter_fhir_id = fe.fhir_id\n    WHERE fe.mimic_hadm_id\
+      \ IS NOT NULL\n    ORDER BY fe.mimic_hadm_id,\n             (fed.discharge_disposition\
+      \ = 'ADMITTED') DESC,\n             fed.period_start DESC,\n             fed.fhir_id\
+      \ ASC\n),\ned_hr AS (\n    SELECT encounter_fhir_id, AVG(value_num) AS mean_hr\n\
       \    FROM fhir_r4.fhir_observation_vitals_ed\n    WHERE loinc_code = '8867-4'\
       \ AND value_num > 0\n    GROUP BY encounter_fhir_id\n),\ned_sbp AS (\n    SELECT\
       \ encounter_fhir_id, AVG(value_num) AS mean_sbp\n    FROM fhir_r4.fhir_observation_vitals_ed\n\
       \    WHERE loinc_code = '8480-6' AND value_num > 0\n    GROUP BY encounter_fhir_id\n\
       )\nSELECT i.stay_id,\n       ROUND((hr.mean_hr / sbp.mean_sbp)::numeric, 2)\
-      \ AS ed_shock_index\nFROM mimiciv_icu.icustays i\nJOIN fhir_r4.fhir_encounter\
-      \ fe ON i.hadm_id = fe.mimic_hadm_id\nJOIN fhir_r4.fhir_encounter_ed fed ON\
-      \ fed.part_of_encounter_fhir_id = fe.fhir_id\nJOIN ed_hr hr ON hr.encounter_fhir_id\
-      \ = fed.fhir_id\nJOIN ed_sbp sbp ON sbp.encounter_fhir_id = fed.fhir_id\nORDER\
-      \ BY i.stay_id"
+      \ AS ed_shock_index\nFROM mimiciv_icu.icustays i\nJOIN ed_admitting ea ON i.hadm_id\
+      \ = ea.hadm_id\nJOIN ed_hr hr ON hr.encounter_fhir_id = ea.ed_encounter_fhir_id\n\
+      JOIN ed_sbp sbp ON sbp.encounter_fhir_id = ea.ed_encounter_fhir_id\nORDER BY\
+      \ i.stay_id"
     sql_column_is:
-    - e475fd19-1655-44e1-beda-56e61326d57f
-    - 270f1b71-f669-4d7a-925e-226d28ebc54d
+    - a6d8ba4f-c24d-4c33-8ae8-7677aa43146b
+    - aa8fa0f9-5f4d-4a04-a2fe-1219be6cf5d2
     - 287b56ad-400d-4733-90f8-b1309203984f
+    - 270f1b71-f669-4d7a-925e-226d28ebc54d
     - 239de775-0ecc-422a-b1ea-927d91b244a6
     - a9ebf871-eb6a-4f2a-be2e-435ff4105986
-    - aa8fa0f9-5f4d-4a04-a2fe-1219be6cf5d2
+    - ca1ae431-eeb6-419f-b726-6d7aeff6ce9f
+    - e475fd19-1655-44e1-beda-56e61326d57f
     - 5f34224f-1bf4-4b8f-8e26-717fd5834144
-    - a6d8ba4f-c24d-4c33-8ae8-7677aa43146b
     - 76f5b5f2-6d37-4c97-92d9-75b9bc1f2771
+    - d9b29975-b2ff-4275-ba88-fc5a980352c1
   - id: e591efae-6083-443a-9306-82860b336700
     name: first_24h_net_fluid_balance_ml
     description: 'Net fluid balance (mL) during the first 24 hours of each ICU stay:
@@ -7406,16 +7539,16 @@ semantic_layer:
       \ in24 ON i.stay_id = in24.stay_id\nJOIN output_24h out24 ON i.stay_id = out24.stay_id\n\
       ORDER BY i.stay_id"
     sql_column_is:
-    - f6ef099e-46b9-4133-81b6-5695cd8787a6
-    - acac2e02-360d-48ca-8607-0895a3e8b187
-    - f7f269ff-cb51-4763-95db-231be4cfb218
-    - 325db044-334f-4b04-ad73-5d839e18c4b8
-    - 1202b69d-6497-48f5-801f-7dc47d152547
     - a6d8ba4f-c24d-4c33-8ae8-7677aa43146b
+    - f7f269ff-cb51-4763-95db-231be4cfb218
     - a344da41-0655-493c-8b96-f316500ef3f0
-    - 92b38057-cb48-4113-ae6c-5ea49833c295
     - 98f05020-bdb3-4ab6-a3f7-1dba474a6b67
+    - acac2e02-360d-48ca-8607-0895a3e8b187
+    - 325db044-334f-4b04-ad73-5d839e18c4b8
+    - 92b38057-cb48-4113-ae6c-5ea49833c295
     - 16683c56-e155-4617-9b28-6671aca4aa60
+    - 1202b69d-6497-48f5-801f-7dc47d152547
+    - f6ef099e-46b9-4133-81b6-5695cd8787a6
   - id: 30b4c738-a3f3-4916-bd08-85db6adcbe18
     name: first_24h_peak_lactate_mmol_l
     description: Maximum blood lactate (mmol/L, labevents.itemid = 50813, d_labitems.fluid
@@ -7427,21 +7560,27 @@ semantic_layer:
       \ le.charttime >= i.intime\n AND le.charttime < i.intime + INTERVAL '24 hours'\n\
       GROUP BY i.stay_id\nORDER BY i.stay_id"
     sql_column_is:
+    - a6d8ba4f-c24d-4c33-8ae8-7677aa43146b
     - cbbe3a10-823d-4ecd-a41c-223b06692e4a
-    - 83ae8048-1565-4647-b68e-150bff2390ce
     - 5e2ee9db-7acd-4c16-b18e-daa9db044c82
     - 325db044-334f-4b04-ad73-5d839e18c4b8
     - f34f831d-a512-4d94-93db-1bc9b20781ce
-    - a6d8ba4f-c24d-4c33-8ae8-7677aa43146b
+    - 83ae8048-1565-4647-b68e-150bff2390ce
     - e807387f-19bf-409b-9aeb-c9d9028ff4a4
   - id: 1fd37ed1-023f-4406-be99-d99ec3b9b123
     name: first_24h_weight_normalized_urine_output_ml_kg_hr
-    description: 'First-24h weight-normalized urine output (mL/kg/hr) per ICU stay:
-      total 24-hour outputevents (valueuom = ''ml'') divided by (Admission Weight
-      Kg chartevents.itemid = 226512 * 24.0).'
-    sql: "WITH uo_24h AS (\n    SELECT i.stay_id,\n           SUM(oe.value) AS total_uo_ml\n\
-      \    FROM mimiciv_icu.icustays i\n    JOIN mimiciv_icu.outputevents oe\n   \
-      \   ON i.stay_id = oe.stay_id\n     AND LOWER(oe.valueuom) = 'ml'\n     AND\
+    description: 'First-24h weight-normalized true urine output (mL/kg/hr) per ICU
+      stay: sums canonical MIT-LCP urine outputevents itemids (226559, 226560, 226561,
+      226584, 226563, 226564, 226565, 226567, 226557, 226558, 227488, 227489) subtracting
+      GU irrigant 227488, using LEFT JOIN + COALESCE(..., 0) so anuric stays are retained,
+      divided by (stay-mean Admission Weight Kg chartevents.itemid = 226512 * 24.0).'
+    sql: "WITH uo_24h AS (\n    SELECT i.stay_id,\n           COALESCE(SUM(\n    \
+      \           CASE\n                   WHEN oe.itemid = 227488 THEN -oe.value\n\
+      \                   ELSE oe.value\n               END\n           ), 0) AS total_uo_ml\n\
+      \    FROM mimiciv_icu.icustays i\n    LEFT JOIN mimiciv_icu.outputevents oe\n\
+      \      ON i.stay_id = oe.stay_id\n     AND oe.itemid IN (\n         226559,\
+      \ 226560, 226561, 226584, 226563, 226564,\n         226565, 226567, 226557,\
+      \ 226558, 227488, 227489\n     )\n     AND LOWER(oe.valueuom) = 'ml'\n     AND\
       \ oe.charttime >= i.intime\n     AND oe.charttime < i.intime + INTERVAL '24\
       \ hours'\n    GROUP BY i.stay_id\n),\nwt AS (\n    SELECT stay_id,\n       \
       \    AVG(valuenum) AS weight_kg\n    FROM mimiciv_icu.chartevents\n    WHERE\
@@ -7450,15 +7589,16 @@ semantic_layer:
       \   AS uo_ml_kg_hr\nFROM uo_24h u\nJOIN wt w ON u.stay_id = w.stay_id\nORDER\
       \ BY u.stay_id"
     sql_column_is:
-    - f6ef099e-46b9-4133-81b6-5695cd8787a6
-    - 1635dd94-425f-40cb-9ebd-27b9e4c1db5c
-    - acac2e02-360d-48ca-8607-0895a3e8b187
-    - 097974ee-0a38-4eb6-99e2-c9e4eea00cd0
-    - 325db044-334f-4b04-ad73-5d839e18c4b8
-    - 1202b69d-6497-48f5-801f-7dc47d152547
     - a6d8ba4f-c24d-4c33-8ae8-7677aa43146b
+    - 2b413710-bd0b-4e57-a923-8cb6d8233eec
+    - acac2e02-360d-48ca-8607-0895a3e8b187
+    - 325db044-334f-4b04-ad73-5d839e18c4b8
+    - 097974ee-0a38-4eb6-99e2-c9e4eea00cd0
+    - 1635dd94-425f-40cb-9ebd-27b9e4c1db5c
     - 92b38057-cb48-4113-ae6c-5ea49833c295
+    - 1202b69d-6497-48f5-801f-7dc47d152547
     - 318fe921-0c48-4b75-b827-5d06bfc94f66
+    - f6ef099e-46b9-4133-81b6-5695cd8787a6
   - id: 75c99ea2-5b29-4011-a396-04c236f2250e
     name: icu_30d_readmission_flag
     description: Identifies ICU stays that represent a readmission within 30 days
@@ -7471,9 +7611,9 @@ semantic_layer:
       \ + INTERVAL '30 days')\n           AS readmission_30d_flag\nFROM ordered_stays\n\
       ORDER BY stay_id"
     sql_column_is:
+    - a6d8ba4f-c24d-4c33-8ae8-7677aa43146b
     - 325db044-334f-4b04-ad73-5d839e18c4b8
     - e807387f-19bf-409b-9aeb-c9d9028ff4a4
-    - a6d8ba4f-c24d-4c33-8ae8-7677aa43146b
     - 5bdf15a8-f1b4-499e-8863-92830fa640a0
   - id: 24e58508-3767-46b0-8953-c84fc42e2d38
     name: invasive_ventilation_duration_hours
@@ -7486,10 +7626,10 @@ semantic_layer:
       \ IS NOT NULL\n  AND pe.endtime > pe.starttime\nGROUP BY pe.stay_id\nORDER BY\
       \ pe.stay_id"
     sql_column_is:
-    - 73734a1c-dad7-483e-89ee-2edb066e2a95
     - 6e25998d-5ad9-4e44-a04f-d64ca492a46b
     - b3c829e5-8635-4364-9fac-24e700ea6ec4
     - c44dfe95-5925-45fd-995c-c1a76698420f
+    - 73734a1c-dad7-483e-89ee-2edb066e2a95
   - id: 8baf753d-9db6-477b-9a7a-143a86a1d6e4
     name: kdigo_creatinine_aki_flag
     description: 'Identifies ICU stays meeting KDIGO Stage >= 1 Acute Kidney Injury
@@ -7510,14 +7650,14 @@ semantic_layer:
       \ - min_48h) >= 0.3 OR valuenum >= 1.5 * baseline_7d)\n           AS kdigo_creatinine_aki_flag\n\
       FROM cr_windows\nGROUP BY stay_id\nORDER BY stay_id"
     sql_column_is:
+    - a6d8ba4f-c24d-4c33-8ae8-7677aa43146b
     - cbbe3a10-823d-4ecd-a41c-223b06692e4a
-    - 5bdf15a8-f1b4-499e-8863-92830fa640a0
-    - 83ae8048-1565-4647-b68e-150bff2390ce
     - 5e2ee9db-7acd-4c16-b18e-daa9db044c82
     - 325db044-334f-4b04-ad73-5d839e18c4b8
     - f34f831d-a512-4d94-93db-1bc9b20781ce
-    - a6d8ba4f-c24d-4c33-8ae8-7677aa43146b
+    - 83ae8048-1565-4647-b68e-150bff2390ce
     - e807387f-19bf-409b-9aeb-c9d9028ff4a4
+    - 5bdf15a8-f1b4-499e-8863-92830fa640a0
   - id: 62636d95-70dc-46a2-8de0-4a74a2c7c22e
     name: normalized_vasopressor_nee_mcg_kg_min
     description: Norepinephrine-Equivalent (NEE) vasopressor dose rate in mcg/kg/min
@@ -7536,11 +7676,11 @@ semantic_layer:
       \ AND ie.rate IS NOT NULL\nGROUP BY ie.stay_id, ie.itemid, di.label\nORDER BY\
       \ ie.stay_id, ie.itemid"
     sql_column_is:
-    - 7a1848b7-6b5e-4390-8ce5-8ba6cde1255a
     - 3eac59b6-3c62-4a06-ab17-15a360e07d75
-    - 4dad62ca-9bb5-46c5-bb32-edb356fbecbd
-    - a85bfa8f-a79e-4a6c-9f01-4daeaf506012
     - 16683c56-e155-4617-9b28-6671aca4aa60
+    - a85bfa8f-a79e-4a6c-9f01-4daeaf506012
+    - 4dad62ca-9bb5-46c5-bb32-edb356fbecbd
+    - 7a1848b7-6b5e-4390-8ce5-8ba6cde1255a
   - id: 78978346-1a75-4d11-9cc0-e328439574bb
     name: patient_first_stay_28d_mortality
     description: Patient-level 28-day mortality anchored strictly to each patient's
@@ -7554,17 +7694,18 @@ semantic_layer:
       \        AS mortality_28d_flag\nFROM index_icu idx\nJOIN mimiciv_hosp.patients\
       \ p ON idx.subject_id = p.subject_id\nORDER BY idx.subject_id"
     sql_column_is:
-    - ad89a6c5-8670-41af-9437-849f1f230a6d
+    - a6d8ba4f-c24d-4c33-8ae8-7677aa43146b
     - c8cba6ff-55cf-4a82-905a-2c4f25fe3cf0
     - 325db044-334f-4b04-ad73-5d839e18c4b8
-    - a6d8ba4f-c24d-4c33-8ae8-7677aa43146b
+    - ad89a6c5-8670-41af-9437-849f1f230a6d
     - e807387f-19bf-409b-9aeb-c9d9028ff4a4
   - id: 5cc15462-c1e9-4581-827b-323f59eddc5c
     name: sepsis_icu_cohort_flag
-    description: Flags ICU stays with clinically documented Sepsis or Septic Shock
-      (ICD diagnosis matching 'sepsis' or 'septic shock' via d_icd_diagnoses) alongside
-      IV antibiotic administration ('08-Antibiotics (IV)') and microbiology cultures
-      at stay_id grain.
+    description: Flags ICU stays with administrative ICD-Coded Sepsis or Septic Shock
+      (billing ICD diagnosis matching 'sepsis' or 'septic shock' via d_icd_diagnoses,
+      distinct from physiological Sepsis-3 SOFA criteria) alongside IV antibiotic
+      administration ('08-Antibiotics (IV)') and microbiology cultures at stay_id
+      grain.
     sql: "WITH sepsis_hadms AS (\n    SELECT DISTINCT d.hadm_id\n    FROM mimiciv_hosp.diagnoses_icd\
       \ d\n    JOIN mimiciv_hosp.d_icd_diagnoses dd\n      ON d.icd_code = dd.icd_code\
       \ AND d.icd_version = dd.icd_version\n    WHERE LOWER(dd.long_title) LIKE '%sepsis%'\n\
@@ -7579,15 +7720,15 @@ semantic_layer:
       \ abx ON i.stay_id = abx.stay_id\nLEFT JOIN culture_hadms ch ON i.hadm_id =\
       \ ch.hadm_id\nORDER BY i.stay_id"
     sql_column_is:
-    - f268e835-a4d5-4d76-950d-417230a9d0fc
-    - 52ac90fc-0820-4f16-8891-59655fc956bc
-    - 239de775-0ecc-422a-b1ea-927d91b244a6
-    - 43d2b6a8-d7b5-4f1a-b2c3-6dd7c7d4778b
-    - 10e79ae4-85c7-4462-a197-68aabd36b2b0
-    - 792e0c57-4b11-4f8c-a04d-d40380acac4c
     - a6d8ba4f-c24d-4c33-8ae8-7677aa43146b
-    - 936db1d0-db85-47d5-81c3-918a93bf924e
-    - db917da3-b443-4d8d-b80a-9250fdf85c54
-    - 16683c56-e155-4617-9b28-6671aca4aa60
+    - 239de775-0ecc-422a-b1ea-927d91b244a6
     - 4e08eeaa-6631-4d7c-b6a6-a745e2dd53ad
+    - 792e0c57-4b11-4f8c-a04d-d40380acac4c
+    - f268e835-a4d5-4d76-950d-417230a9d0fc
+    - 43d2b6a8-d7b5-4f1a-b2c3-6dd7c7d4778b
+    - 16683c56-e155-4617-9b28-6671aca4aa60
+    - db917da3-b443-4d8d-b80a-9250fdf85c54
+    - 936db1d0-db85-47d5-81c3-918a93bf924e
+    - 10e79ae4-85c7-4462-a197-68aabd36b2b0
+    - 52ac90fc-0820-4f16-8891-59655fc956bc
 zones: []

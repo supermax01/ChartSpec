@@ -16,19 +16,34 @@ export async function POST(request: NextRequest) {
   }
 
   const baseUrl = getAutoOntologyUrl();
-  const headers = await getAuthHeaders();
-  const upstream = await fetch(`${baseUrl}/api/chat/completions`, {
+  const payload = JSON.stringify({
+    question,
+    conversation_id: ensureConversationId(body.conversation_id),
+  });
+
+  let headers = await getAuthHeaders();
+  let upstream = await fetch(`${baseUrl}/api/chat/completions`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
       Origin: baseUrl,
       ...headers,
     },
-    body: JSON.stringify({
-      question,
-      conversation_id: ensureConversationId(body.conversation_id),
-    }),
+    body: payload,
   });
+
+  if (upstream.status === 401) {
+    headers = await getAuthHeaders(true);
+    upstream = await fetch(`${baseUrl}/api/chat/completions`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: baseUrl,
+        ...headers,
+      },
+      body: payload,
+    });
+  }
 
   if (!upstream.ok || !upstream.body) {
     const detail = await upstream.text().catch(() => "Upstream error");

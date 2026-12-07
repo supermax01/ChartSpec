@@ -143,10 +143,11 @@ def get_benchmark_items() -> list[dict[str, Any]]:
             8,
             "cryptic_lookup",
             "moderate",
-            "microbiologyevents positive organism culture filtering",
-            "List the top 5 most frequently isolated organisms (org_name) from BLOOD CULTURE specimens in microbiologyevents. Return org_name and isolate_count ordered by isolate_count descending, org_name ascending.",
+            "microbiologyevents positive organism isolate grain filtering",
+            "List the top 5 most frequently isolated organisms (org_name) from BLOOD CULTURE specimens in microbiologyevents (counting distinct (micro_specimen_id, isolate_num) isolates rather than susceptibility rows). Return org_name and isolate_count ordered by isolate_count descending, org_name ascending.",
             """
-            SELECT org_name, COUNT(*) AS isolate_count
+            SELECT org_name,
+                   COUNT(DISTINCT (micro_specimen_id, isolate_num)) AS isolate_count
             FROM mimiciv_hosp.microbiologyevents
             WHERE UPPER(spec_type_desc) = 'BLOOD CULTURE'
               AND org_name IS NOT NULL
@@ -285,8 +286,8 @@ def get_benchmark_items() -> list[dict[str, Any]]:
             15,
             "cryptic_lookup",
             "hard",
-            "d_labitems Lactate > 4.0 mmol/L ICU mortality rate",
-            "Among ICU admissions with a peak Blood Lactate > 4.0 mmol/L during the admission, what percentage resulted in in-hospital death (hospital_expire_flag = 1)? Return admission_count and mortality_pct rounded to 2 decimal places.",
+            "d_labitems Lactate > 4.0 mmol/L ICU admission mortality rate without stay fan-out",
+            "Among ICU admissions with a peak Blood Lactate > 4.0 mmol/L during the admission, what percentage resulted in in-hospital death (hospital_expire_flag = 1)? Count each hospital admission once. Return admission_count and mortality_pct rounded to 2 decimal places.",
             """
             WITH high_lac AS (
                 SELECT DISTINCT le.hadm_id
@@ -295,11 +296,13 @@ def get_benchmark_items() -> list[dict[str, Any]]:
                 WHERE dl.label = 'Lactate' AND dl.fluid = 'Blood'
                   AND le.valuenum > 4.0 AND le.hadm_id IS NOT NULL
             )
-            SELECT COUNT(DISTINCT a.hadm_id) AS admission_count,
+            SELECT COUNT(*) AS admission_count,
                    ROUND(100.0 * AVG(a.hospital_expire_flag)::numeric, 2) AS mortality_pct
             FROM mimiciv_hosp.admissions a
             JOIN high_lac hl ON a.hadm_id = hl.hadm_id
-            JOIN mimiciv_icu.icustays i ON a.hadm_id = i.hadm_id
+            WHERE EXISTS (
+                SELECT 1 FROM mimiciv_icu.icustays i WHERE i.hadm_id = a.hadm_id
+            )
             """,
         ),
 
@@ -497,14 +500,21 @@ def get_benchmark_items() -> list[dict[str, Any]]:
             27,
             "unit_normalization",
             "hard",
-            "First-24h urine output normalized by Admission Weight (mL/kg/hr)",
-            "Find the 5 ICU stays with the lowest first-24h weight-normalized urine output (mL/kg/hr, using outputevents in mL divided by Admission Weight (Kg) * 24). Return stay_id and uo_ml_kg_hr rounded to 2 decimal places, ordered by uo_ml_kg_hr ascending, stay_id ascending.",
+            "First-24h true urine output normalized by Admission Weight (mL/kg/hr)",
+            "Find the 5 ICU stays with the lowest first-24h weight-normalized urine output (mL/kg/hr, summing canonical MIT-LCP urine outputevents itemids subtracting GU irrigant 227488 with 0 mL for anuric stays, divided by stay-mean Admission Weight (Kg) * 24). Return stay_id and uo_ml_kg_hr rounded to 2 decimal places, ordered by uo_ml_kg_hr ascending, stay_id ascending.",
             """
             WITH uo_24h AS (
-                SELECT i.stay_id, SUM(oe.value) AS total_uo_ml
+                SELECT i.stay_id,
+                       COALESCE(SUM(
+                           CASE WHEN oe.itemid = 227488 THEN -oe.value ELSE oe.value END
+                       ), 0) AS total_uo_ml
                 FROM mimiciv_icu.icustays i
-                JOIN mimiciv_icu.outputevents oe
+                LEFT JOIN mimiciv_icu.outputevents oe
                   ON i.stay_id = oe.stay_id
+                 AND oe.itemid IN (
+                     226559, 226560, 226561, 226584, 226563, 226564,
+                     226565, 226567, 226557, 226558, 227488, 227489
+                 )
                  AND LOWER(oe.valueuom) = 'ml'
                  AND oe.charttime >= i.intime
                  AND oe.charttime < i.intime + INTERVAL '24 hours'
@@ -529,13 +539,21 @@ def get_benchmark_items() -> list[dict[str, Any]]:
             "unit_normalization",
             "hard",
             "Oliguria (< 0.5 mL/kg/hr) vs non-oliguria hospital mortality",
-            "Compare in-hospital mortality percentage between ICU stays with oliguric first-24h urine output (< 0.5 mL/kg/hr using Admission Weight) and those with >= 0.5 mL/kg/hr. Return oliguria_flag, stay_count, and hospital_mortality_pct rounded to 2 decimal places, ordered by oliguria_flag.",
+            "Compare in-hospital mortality percentage between ICU stays with oliguric first-24h urine output (< 0.5 mL/kg/hr using canonical MIT-LCP urine outputevents itemids subtracting GU irrigant 227488, including anuric 0 mL stays, normalized by stay-mean Admission Weight) and those with >= 0.5 mL/kg/hr. Return oliguria_flag, stay_count, and hospital_mortality_pct rounded to 2 decimal places, ordered by oliguria_flag.",
             """
             WITH uo_24h AS (
-                SELECT i.stay_id, i.hadm_id, SUM(oe.value) AS total_uo_ml
+                SELECT i.stay_id,
+                       i.hadm_id,
+                       COALESCE(SUM(
+                           CASE WHEN oe.itemid = 227488 THEN -oe.value ELSE oe.value END
+                       ), 0) AS total_uo_ml
                 FROM mimiciv_icu.icustays i
-                JOIN mimiciv_icu.outputevents oe
+                LEFT JOIN mimiciv_icu.outputevents oe
                   ON i.stay_id = oe.stay_id
+                 AND oe.itemid IN (
+                     226559, 226560, 226561, 226584, 226563, 226564,
+                     226565, 226567, 226557, 226558, 227488, 227489
+                 )
                  AND LOWER(oe.valueuom) = 'ml'
                  AND oe.charttime >= i.intime
                  AND oe.charttime < i.intime + INTERVAL '24 hours'
@@ -883,7 +901,7 @@ def get_benchmark_items() -> list[dict[str, Any]]:
             "grain_fanout",
             "hard",
             "Avoiding chartevents x inputevents fan-out for HR + Norepinephrine stays",
-            "For ICU stays that received Norepinephrine (itemid 221906), compute each stay's mean Heart Rate (chartevents itemid 220045) and total Norepinephrine amount delivered in mg without cross-joining chartevents and inputevents. Return the top 5 stays by total Norepinephrine mg: stay_id, mean_hr, and total_norepi_mg rounded to 2 decimal places.",
+            "For ICU stays that received Norepinephrine (itemid 221906), compute each stay's mean Heart Rate (chartevents itemid 220045) and total Norepinephrine amount delivered in mg without cross-joining chartevents and inputevents. Return the top 5 stays by total Norepinephrine mg: stay_id, mean_hr (rounded to 2 decimal places), and total_norepi_mg (rounded to 2 decimal places), ordered by total_norepi_mg descending, stay_id ascending.",
             """
             WITH ne AS (
                 SELECT stay_id, SUM(amount) AS total_norepi_mg
@@ -1205,8 +1223,8 @@ def get_benchmark_items() -> list[dict[str, Any]]:
             56,
             "clinical_logic",
             "hard",
-            "Sepsis ICU stays with first-24h net fluid balance and 28-day mortality",
-            "For ICU stays with an ICD sepsis diagnosis, compute the stay count, mean first-24h net fluid balance (mL), and number of stays where death occurred within 28 days of ICU intime. Return sepsis_stay_count, avg_first_24h_net_ml, and stay_28d_deaths.",
+            "ICD-coded Sepsis ICU stays with first-24h net fluid balance and 28-day mortality",
+            "For ICU stays with an ICD-coded sepsis diagnosis, compute the stay count, mean first-24h net fluid balance in mL (rounded to 2 decimal places), and number of stays where death occurred within 28 days of ICU intime. Return sepsis_stay_count, avg_first_24h_net_ml, and stay_28d_deaths.",
             """
             WITH sepsis_hadms AS (
                 SELECT DISTINCT d.hadm_id
@@ -1438,17 +1456,29 @@ def get_benchmark_items() -> list[dict[str, Any]]:
             65,
             "cross_schema_fhir",
             "moderate",
-            "ED arrival mode (AMBULANCE vs WALK IN) linked to ICU admissions",
-            "Among ICU stays that arrived through the Emergency Department (via fhir_encounter_ed -> fhir_encounter -> icustays), compare ICU stay count and average ICU LOS (days) by ED admit_source. Return admit_source, icu_stay_count, and avg_icu_los_days rounded to 2 decimal places, ordered by icu_stay_count descending, admit_source ascending.",
+            "ED arrival mode (AMBULANCE vs WALK IN) linked to ICU admissions at stay_id grain",
+            "Among ICU stays that arrived through the Emergency Department (resolving 1 admitting ED encounter per hospital admission via fhir_encounter_ed -> fhir_encounter -> icustays), compare ICU stay count and average ICU LOS (days) by ED admit_source. Return admit_source, icu_stay_count, and avg_icu_los_days rounded to 2 decimal places, ordered by icu_stay_count descending, admit_source ascending.",
             """
-            SELECT fed.admit_source,
-                   COUNT(DISTINCT i.stay_id) AS icu_stay_count,
+            WITH ed_admitting AS (
+                SELECT DISTINCT ON (fe.mimic_hadm_id)
+                       fe.mimic_hadm_id AS hadm_id,
+                       fed.admit_source
+                FROM fhir_r4.fhir_encounter fe
+                JOIN fhir_r4.fhir_encounter_ed fed
+                  ON fed.part_of_encounter_fhir_id = fe.fhir_id
+                WHERE fe.mimic_hadm_id IS NOT NULL
+                ORDER BY fe.mimic_hadm_id,
+                         (fed.discharge_disposition = 'ADMITTED') DESC,
+                         fed.period_start DESC,
+                         fed.fhir_id ASC
+            )
+            SELECT ea.admit_source,
+                   COUNT(*) AS icu_stay_count,
                    ROUND(AVG(i.los)::numeric, 2) AS avg_icu_los_days
             FROM mimiciv_icu.icustays i
-            JOIN fhir_r4.fhir_encounter fe ON i.hadm_id = fe.mimic_hadm_id
-            JOIN fhir_r4.fhir_encounter_ed fed ON fed.part_of_encounter_fhir_id = fe.fhir_id
-            GROUP BY fed.admit_source
-            ORDER BY icu_stay_count DESC, fed.admit_source ASC
+            JOIN ed_admitting ea ON i.hadm_id = ea.hadm_id
+            GROUP BY ea.admit_source
+            ORDER BY icu_stay_count DESC, ea.admit_source ASC
             """,
         ),
         _q(
@@ -1456,9 +1486,22 @@ def get_benchmark_items() -> list[dict[str, Any]]:
             "cross_schema_fhir",
             "moderate",
             "Cross-schema ED Triage Shock Index across ICU stays",
-            "Compute the ED triage Shock Index (mean ED Heart Rate LOINC '8867-4' / mean ED Systolic BP LOINC '8480-6') for ICU stays linked to an ED visit, and list the top 5 ICU stays with the highest ED Shock Index. Return stay_id and ed_shock_index rounded to 2 decimal places, ordered by ed_shock_index descending, stay_id ascending.",
+            "Compute the ED triage Shock Index (mean ED Heart Rate LOINC '8867-4' / mean ED Systolic BP LOINC '8480-6') for ICU stays linked to their admitting ED visit, and list the top 5 ICU stays with the highest ED Shock Index. Return stay_id and ed_shock_index rounded to 2 decimal places, ordered by ed_shock_index descending, stay_id ascending.",
             """
-            WITH ed_hr AS (
+            WITH ed_admitting AS (
+                SELECT DISTINCT ON (fe.mimic_hadm_id)
+                       fe.mimic_hadm_id AS hadm_id,
+                       fed.fhir_id AS ed_encounter_fhir_id
+                FROM fhir_r4.fhir_encounter fe
+                JOIN fhir_r4.fhir_encounter_ed fed
+                  ON fed.part_of_encounter_fhir_id = fe.fhir_id
+                WHERE fe.mimic_hadm_id IS NOT NULL
+                ORDER BY fe.mimic_hadm_id,
+                         (fed.discharge_disposition = 'ADMITTED') DESC,
+                         fed.period_start DESC,
+                         fed.fhir_id ASC
+            ),
+            ed_hr AS (
                 SELECT encounter_fhir_id, AVG(value_num) AS mean_hr
                 FROM fhir_r4.fhir_observation_vitals_ed
                 WHERE loinc_code = '8867-4' AND value_num > 0
@@ -1473,10 +1516,9 @@ def get_benchmark_items() -> list[dict[str, Any]]:
             SELECT i.stay_id,
                    ROUND((hr.mean_hr / sbp.mean_sbp)::numeric, 2) AS ed_shock_index
             FROM mimiciv_icu.icustays i
-            JOIN fhir_r4.fhir_encounter fe ON i.hadm_id = fe.mimic_hadm_id
-            JOIN fhir_r4.fhir_encounter_ed fed ON fed.part_of_encounter_fhir_id = fe.fhir_id
-            JOIN ed_hr hr ON hr.encounter_fhir_id = fed.fhir_id
-            JOIN ed_sbp sbp ON sbp.encounter_fhir_id = fed.fhir_id
+            JOIN ed_admitting ea ON i.hadm_id = ea.hadm_id
+            JOIN ed_hr hr ON hr.encounter_fhir_id = ea.ed_encounter_fhir_id
+            JOIN ed_sbp sbp ON sbp.encounter_fhir_id = ea.ed_encounter_fhir_id
             ORDER BY ed_shock_index DESC, i.stay_id ASC
             LIMIT 5
             """,
@@ -1567,9 +1609,22 @@ def get_benchmark_items() -> list[dict[str, Any]]:
             "cross_schema_fhir",
             "hard",
             "Elevated ED Shock Index (>= 1.0) vs < 1.0 ICU mortality and fluid balance",
-            "Among ICU stays with a computable ED triage Shock Index (HR 8867-4 / SBP 8480-6), compare stays with Shock Index >= 1.0 against < 1.0 on stay count, mean first-24h net fluid balance (mL), and in-hospital mortality percentage. Return high_shock_index, stay_count, avg_first_24h_net_ml, and hospital_mortality_pct rounded to 2 decimal places, ordered by high_shock_index.",
+            "Among ICU stays with a computable ED triage Shock Index (HR 8867-4 / SBP 8480-6 on their admitting ED encounter), compare stays with Shock Index >= 1.0 against < 1.0 on stay count, mean first-24h net fluid balance (mL), and in-hospital mortality percentage. Return high_shock_index, stay_count, avg_first_24h_net_ml, and hospital_mortality_pct rounded to 2 decimal places, ordered by high_shock_index.",
             """
-            WITH ed_hr AS (
+            WITH ed_admitting AS (
+                SELECT DISTINCT ON (fe.mimic_hadm_id)
+                       fe.mimic_hadm_id AS hadm_id,
+                       fed.fhir_id AS ed_encounter_fhir_id
+                FROM fhir_r4.fhir_encounter fe
+                JOIN fhir_r4.fhir_encounter_ed fed
+                  ON fed.part_of_encounter_fhir_id = fe.fhir_id
+                WHERE fe.mimic_hadm_id IS NOT NULL
+                ORDER BY fe.mimic_hadm_id,
+                         (fed.discharge_disposition = 'ADMITTED') DESC,
+                         fed.period_start DESC,
+                         fed.fhir_id ASC
+            ),
+            ed_hr AS (
                 SELECT encounter_fhir_id, AVG(value_num) AS mean_hr
                 FROM fhir_r4.fhir_observation_vitals_ed
                 WHERE loinc_code = '8867-4' AND value_num > 0
@@ -1584,10 +1639,9 @@ def get_benchmark_items() -> list[dict[str, Any]]:
             stay_si AS (
                 SELECT i.stay_id, i.hadm_id, (hr.mean_hr / sbp.mean_sbp) >= 1.0 AS high_shock_index
                 FROM mimiciv_icu.icustays i
-                JOIN fhir_r4.fhir_encounter fe ON i.hadm_id = fe.mimic_hadm_id
-                JOIN fhir_r4.fhir_encounter_ed fed ON fed.part_of_encounter_fhir_id = fe.fhir_id
-                JOIN ed_hr hr ON hr.encounter_fhir_id = fed.fhir_id
-                JOIN ed_sbp sbp ON sbp.encounter_fhir_id = fed.fhir_id
+                JOIN ed_admitting ea ON i.hadm_id = ea.hadm_id
+                JOIN ed_hr hr ON hr.encounter_fhir_id = ea.ed_encounter_fhir_id
+                JOIN ed_sbp sbp ON sbp.encounter_fhir_id = ea.ed_encounter_fhir_id
             ),
             intake_24h AS (
                 SELECT i.stay_id, COALESCE(SUM(ie.amount), 0) AS intake_ml
@@ -1647,9 +1701,22 @@ def get_benchmark_items() -> list[dict[str, Any]]:
             "cross_schema_fhir",
             "hard",
             "ED hypotension (SBP < 90) vs ICU vasopressor requirement",
-            "Among ICU stays linked to an ED visit, compare the percentage requiring any ICU vasopressor (Norepinephrine, Epinephrine, Phenylephrine, Dopamine, or Vasopressin) between stays with ED Systolic BP < 90 mmHg (LOINC '8480-6') and those with ED SBP >= 90 mmHg. Return ed_hypotensive, stay_count, and vasopressor_pct rounded to 2 decimal places, ordered by ed_hypotensive.",
+            "Among ICU stays linked to their admitting ED visit, compare the percentage requiring any ICU vasopressor (Norepinephrine, Epinephrine, Phenylephrine, Dopamine, or Vasopressin) between stays with ED Systolic BP < 90 mmHg (LOINC '8480-6') and those with ED SBP >= 90 mmHg. Count each ICU stay once. Return ed_hypotensive, stay_count, and vasopressor_pct rounded to 2 decimal places, ordered by ed_hypotensive.",
             """
-            WITH ed_min_sbp AS (
+            WITH ed_admitting AS (
+                SELECT DISTINCT ON (fe.mimic_hadm_id)
+                       fe.mimic_hadm_id AS hadm_id,
+                       fed.fhir_id AS ed_encounter_fhir_id
+                FROM fhir_r4.fhir_encounter fe
+                JOIN fhir_r4.fhir_encounter_ed fed
+                  ON fed.part_of_encounter_fhir_id = fe.fhir_id
+                WHERE fe.mimic_hadm_id IS NOT NULL
+                ORDER BY fe.mimic_hadm_id,
+                         (fed.discharge_disposition = 'ADMITTED') DESC,
+                         fed.period_start DESC,
+                         fed.fhir_id ASC
+            ),
+            ed_min_sbp AS (
                 SELECT encounter_fhir_id, MIN(value_num) AS min_sbp
                 FROM fhir_r4.fhir_observation_vitals_ed
                 WHERE loinc_code = '8480-6' AND value_num > 0
@@ -1664,9 +1731,8 @@ def get_benchmark_items() -> list[dict[str, Any]]:
                    ROUND(100.0 * AVG(CASE WHEN vs.stay_id IS NOT NULL THEN 1.0 ELSE 0.0 END)::numeric, 2)
                        AS vasopressor_pct
             FROM mimiciv_icu.icustays i
-            JOIN fhir_r4.fhir_encounter fe ON i.hadm_id = fe.mimic_hadm_id
-            JOIN fhir_r4.fhir_encounter_ed fed ON fed.part_of_encounter_fhir_id = fe.fhir_id
-            JOIN ed_min_sbp ems ON ems.encounter_fhir_id = fed.fhir_id
+            JOIN ed_admitting ea ON i.hadm_id = ea.hadm_id
+            JOIN ed_min_sbp ems ON ems.encounter_fhir_id = ea.ed_encounter_fhir_id
             LEFT JOIN vaso_stays vs ON i.stay_id = vs.stay_id
             GROUP BY ed_hypotensive
             ORDER BY ed_hypotensive ASC

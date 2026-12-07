@@ -36,8 +36,15 @@ uv run python "${ROOT_DIR}/scripts/install_eval_dataset.py" --stock-only
 
 echo "2) Generating host-compatible ${EVAL_DIR}/.env and syncing environment..."
 uv run python -c "
+import re
 from pathlib import Path
 src = Path('${ROOT_DIR}/.env').read_text(encoding='utf-8')
+pg_port = '5432'
+for raw in src.splitlines():
+    if raw.startswith('POSTGRES_PORT='):
+        val = raw.split('=', 1)[1].strip()
+        if val:
+            pg_port = val
 lines = []
 has_gym_model = False
 has_gym_url = False
@@ -45,7 +52,7 @@ for line in src.splitlines():
     if line.startswith('POSTGRES_HOST='):
         line = 'POSTGRES_HOST=localhost'
     elif line.startswith('CONNECTION_STRINGS='):
-        line = line.replace('@postgres:5432/', '@localhost:5432/')
+        line = re.sub(r'@(?:postgres|localhost):\d+/', f'@localhost:{pg_port}/', line)
     elif '_ENDPOINT=' in line:
         line = line.replace('http://model-gateway:4000', 'http://localhost:4000')
     elif line.startswith('GYM_MODEL='):

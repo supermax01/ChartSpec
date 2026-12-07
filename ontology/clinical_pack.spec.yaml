@@ -135,14 +135,21 @@ terms:
 
   - name: Microbiology Culture Event
     target_table: mimiciv_hosp.microbiologyevents
-    grain: "many rows per hadm_id / micro_specimen_id"
+    grain: "many susceptibility rows per isolate (1 isolate per DISTINCT (micro_specimen_id, isolate_num))"
     description: >
       Microbiology specimen cultures, isolated organisms (org_name), and antibiotic
       susceptibility tests (ab_name, interpretation). Positive organism cultures have
-      org_name IS NOT NULL.
+      org_name IS NOT NULL. CRITICAL GRAIN RULE: a single isolated organism fans out across
+      multiple antibiotic susceptibility rows, so isolate counts MUST use
+      COUNT(DISTINCT (micro_specimen_id, isolate_num)) rather than COUNT(*).
     synonyms: [culture, microbiology, organism, blood culture, susceptibility]
     certified: true
     columns:
+      - name: micro_specimen_id
+        description: Unique specimen identifier; combine with isolate_num to identify distinct isolates.
+      - name: isolate_num
+        description: Isolate sequence number within micro_specimen_id.
+        value_examples: ["1", "2"]
       - name: spec_type_desc
         description: Specimen type (e.g., BLOOD CULTURE, URINE, SPUTUM).
         value_examples: ["BLOOD CULTURE", "URINE"]
@@ -258,12 +265,19 @@ terms:
     target_table: mimiciv_icu.outputevents
     grain: "many rows per stay_id (9,362 rows)"
     description: >
-      ICU fluid outputs (urine output, drains, ultrafiltration). All demo rows are measured in
-      'ml' (valueuom = 'ml'). Pre-aggregate SUM(value) by stay_id before joining to inputevents
-      to avoid M:N Cartesian row explosion.
+      ICU fluid outputs (urine output, chest/surgical drains, gastric residuals, GU irrigant).
+      All demo rows are measured in 'ml' (LOWER(valueuom) = 'ml'). Pre-aggregate by stay_id
+      before joining to inputevents to avoid M:N Cartesian row explosion. IMPORTANT: total
+      fluid output sums all mL rows, whereas true urine output (oliguria / mL/kg/hr) MUST filter
+      to canonical MIT-LCP urine itemids (226559, 226560, 226561, 226584, 226563, 226564,
+      226565, 226567, 226557, 226558, 227488, 227489) subtracting GU irrigant 227488, via LEFT
+      JOIN from icustays with COALESCE(..., 0) so anuric stays are retained.
     synonyms: [output, urine output, fluid output, drain output]
     certified: true
     columns:
+      - name: itemid
+        description: Output item code referencing mimiciv_icu.d_items(itemid) (226559 Foley, 226560 Void, 227488 GU Irrigant In).
+        value_examples: ["226559", "226560", "227488", "227489"]
       - name: value
         description: Output volume in mL.
       - name: valueuom
@@ -342,17 +356,21 @@ terms:
 
   - name: FHIR Emergency Department Encounter
     target_table: fhir_r4.fhir_encounter_ed
-    grain: "1 row per fhir_id (222 ED visits)"
+    grain: "1 row per fhir_id (222 ED visits; N:1 to fhir_encounter)"
     description: >
       Flattened FHIR R4 ED visit resource (MimicEncounterED) with arrival admit_source
       ('AMBULANCE', 'WALK IN', 'OTHER', 'UNKNOWN') and discharge_disposition ('ADMITTED',
-      'HOME', etc.). Join part_of_encounter_fhir_id = fhir_encounter.fhir_id to link ED visits
-      to inpatient admissions and ICU stays.
+      'HOME', etc.). CRITICAL FAN-OUT WARNING: a single hospital encounter (fhir_encounter /
+      hadm_id) can link to multiple ED visits via part_of_encounter_fhir_id (e.g. an earlier
+      'HOME' ED visit plus the admitting 'ADMITTED' ED visit). Always resolve 1 admitting ED
+      visit per hadm_id using DISTINCT ON (fe.mimic_hadm_id) ordered by
+      (fed.discharge_disposition = 'ADMITTED') DESC, fed.period_start DESC, fed.fhir_id ASC
+      (see ed_admitting_encounter_to_icu_bridge) before joining to mimiciv_icu.icustays.
     synonyms: [ed visit, emergency department, triage encounter, ambulance arrival]
     certified: true
     columns:
       - name: part_of_encounter_fhir_id
-        description: Links ED visit to fhir_r4.fhir_encounter(fhir_id).
+        description: Links ED visit (N:1) to fhir_r4.fhir_encounter(fhir_id); deduplicate per hadm_id when bridging to icustays.
       - name: admit_source
         description: ED arrival mode ('AMBULANCE', 'WALK IN', 'OTHER', 'UNKNOWN').
         value_examples: ["AMBULANCE", "WALK IN"]
@@ -460,6 +478,7 @@ sql_attributes:
   - name: first_24h_net_fluid_balance_ml
     term_name: ICU Stay
     target_table: mimiciv_icu.icustays
+    grain_key: [stay_id]
     certified: true
     description: >
       Net fluid balance (mL) during the first 24 hours of each ICU stay: total fluid intake
@@ -499,6 +518,7 @@ sql_attributes:
   - name: normalized_vasopressor_nee_mcg_kg_min
     term_name: ICU Fluid & Medication Input
     target_table: mimiciv_icu.inputevents
+    grain_key: [stay_id, itemid]
     certified: true
     description: >
       Norepinephrine-Equivalent (NEE) vasopressor dose rate in mcg/kg/min per ICU infusion event.
@@ -528,6 +548,7 @@ sql_attributes:
   - name: kdigo_creatinine_aki_flag
     term_name: ICU Stay
     target_table: mimiciv_icu.icustays
+    grain_key: [stay_id]
     certified: true
     description: >
       Identifies ICU stays meeting KDIGO Stage >= 1 Acute Kidney Injury by serum creatinine
@@ -566,11 +587,13 @@ sql_attributes:
   - name: sepsis_icu_cohort_flag
     term_name: ICU Stay
     target_table: mimiciv_icu.icustays
+    grain_key: [stay_id]
     certified: true
     description: >
-      Flags ICU stays with clinically documented Sepsis or Septic Shock (ICD diagnosis
-      matching 'sepsis' or 'septic shock' via d_icd_diagnoses) alongside IV antibiotic
-      administration ('08-Antibiotics (IV)') and microbiology cultures at stay_id grain.
+      Flags ICU stays with administrative ICD-Coded Sepsis or Septic Shock (billing ICD
+      diagnosis matching 'sepsis' or 'septic shock' via d_icd_diagnoses, distinct from
+      physiological Sepsis-3 SOFA criteria) alongside IV antibiotic administration
+      ('08-Antibiotics (IV)') and microbiology cultures at stay_id grain.
     expression: |
       WITH sepsis_hadms AS (
           SELECT DISTINCT d.hadm_id
@@ -604,6 +627,7 @@ sql_attributes:
   - name: patient_first_stay_28d_mortality
     term_name: Patient
     target_table: mimiciv_hosp.patients
+    grain_key: [subject_id]
     certified: true
     description: >
       Patient-level 28-day mortality anchored strictly to each patient's index (first) ICU
@@ -626,6 +650,7 @@ sql_attributes:
   - name: first_24h_peak_lactate_mmol_l
     term_name: ICU Stay
     target_table: mimiciv_icu.icustays
+    grain_key: [stay_id]
     certified: true
     description: >
       Maximum blood lactate (mmol/L, labevents.itemid = 50813, d_labitems.fluid = 'Blood')
@@ -646,6 +671,7 @@ sql_attributes:
   - name: icu_30d_readmission_flag
     term_name: ICU Stay
     target_table: mimiciv_icu.icustays
+    grain_key: [stay_id]
     certified: true
     description: >
       Identifies ICU stays that represent a readmission within 30 days of a prior ICU
@@ -666,16 +692,73 @@ sql_attributes:
       FROM ordered_stays
       ORDER BY stay_id
 
+  - name: ed_admitting_encounter_to_icu_bridge
+    term_name: FHIR Emergency Department Encounter
+    target_table: fhir_r4.fhir_encounter_ed
+    grain_key: [stay_id]
+    certified: true
+    description: >
+      Canonical 1:1 stay_id cross-schema bridge linking mimiciv_icu.icustays to the admitting
+      FHIR R4 Emergency Department visit via fhir_encounter. Resolves multi-ED-per-admission
+      fan-out using DISTINCT ON (fe.mimic_hadm_id) prioritizing discharge_disposition =
+      'ADMITTED' and the latest period_start (77 unique ICU stays, zero duplicate stay_ids).
+    expression: |
+      WITH ed_admitting AS (
+          SELECT DISTINCT ON (fe.mimic_hadm_id)
+                 fe.mimic_hadm_id AS hadm_id,
+                 fe.fhir_id AS hosp_encounter_fhir_id,
+                 fed.fhir_id AS ed_encounter_fhir_id,
+                 fed.admit_source,
+                 fed.discharge_disposition,
+                 fed.period_start,
+                 fed.period_end
+          FROM fhir_r4.fhir_encounter fe
+          JOIN fhir_r4.fhir_encounter_ed fed
+            ON fed.part_of_encounter_fhir_id = fe.fhir_id
+          WHERE fe.mimic_hadm_id IS NOT NULL
+          ORDER BY fe.mimic_hadm_id,
+                   (fed.discharge_disposition = 'ADMITTED') DESC,
+                   fed.period_start DESC,
+                   fed.fhir_id ASC
+      )
+      SELECT i.stay_id,
+             i.hadm_id,
+             ea.ed_encounter_fhir_id,
+             ea.admit_source,
+             ea.discharge_disposition,
+             ROUND(
+                 (EXTRACT(EPOCH FROM (ea.period_end - ea.period_start)) / 3600.0)::numeric,
+                 2
+             ) AS ed_duration_hours
+      FROM mimiciv_icu.icustays i
+      JOIN ed_admitting ea ON i.hadm_id = ea.hadm_id
+      ORDER BY i.stay_id
+
   - name: ed_to_icu_triage_shock_index
     term_name: FHIR ED Vital Signs Observation
     target_table: fhir_r4.fhir_observation_vitals_ed
+    grain_key: [stay_id]
     certified: true
     description: >
-      Cross-schema ED-to-ICU Shock Index computed from FHIR R4 ED triage vital signs
-      (mean Heart Rate LOINC '8867-4' divided by mean Systolic BP LOINC '8480-6', filtering
-      value_num > 0) reconciled via fhir_encounter_ed -> fhir_encounter -> mimiciv_icu.icustays.
+      Cross-schema ED-to-ICU Shock Index at strict 1-row-per-stay_id grain (69 unique ICU stays),
+      computed from FHIR R4 ED triage vital signs (mean Heart Rate LOINC '8867-4' divided by mean
+      Systolic BP LOINC '8480-6', filtering value_num > 0) over the admitting ED encounter
+      resolved via DISTINCT ON (fe.mimic_hadm_id) prioritizing discharge_disposition = 'ADMITTED'.
     expression: |
-      WITH ed_hr AS (
+      WITH ed_admitting AS (
+          SELECT DISTINCT ON (fe.mimic_hadm_id)
+                 fe.mimic_hadm_id AS hadm_id,
+                 fed.fhir_id AS ed_encounter_fhir_id
+          FROM fhir_r4.fhir_encounter fe
+          JOIN fhir_r4.fhir_encounter_ed fed
+            ON fed.part_of_encounter_fhir_id = fe.fhir_id
+          WHERE fe.mimic_hadm_id IS NOT NULL
+          ORDER BY fe.mimic_hadm_id,
+                   (fed.discharge_disposition = 'ADMITTED') DESC,
+                   fed.period_start DESC,
+                   fed.fhir_id ASC
+      ),
+      ed_hr AS (
           SELECT encounter_fhir_id, AVG(value_num) AS mean_hr
           FROM fhir_r4.fhir_observation_vitals_ed
           WHERE loinc_code = '8867-4' AND value_num > 0
@@ -690,15 +773,15 @@ sql_attributes:
       SELECT i.stay_id,
              ROUND((hr.mean_hr / sbp.mean_sbp)::numeric, 2) AS ed_shock_index
       FROM mimiciv_icu.icustays i
-      JOIN fhir_r4.fhir_encounter fe ON i.hadm_id = fe.mimic_hadm_id
-      JOIN fhir_r4.fhir_encounter_ed fed ON fed.part_of_encounter_fhir_id = fe.fhir_id
-      JOIN ed_hr hr ON hr.encounter_fhir_id = fed.fhir_id
-      JOIN ed_sbp sbp ON sbp.encounter_fhir_id = fed.fhir_id
+      JOIN ed_admitting ea ON i.hadm_id = ea.hadm_id
+      JOIN ed_hr hr ON hr.encounter_fhir_id = ea.ed_encounter_fhir_id
+      JOIN ed_sbp sbp ON sbp.encounter_fhir_id = ea.ed_encounter_fhir_id
       ORDER BY i.stay_id
 
   - name: invasive_ventilation_duration_hours
     term_name: ICU Procedure Event
     target_table: mimiciv_icu.procedureevents
+    grain_key: [stay_id]
     certified: true
     description: >
       Total invasive mechanical ventilation duration in hours per ICU stay from
@@ -719,18 +802,30 @@ sql_attributes:
   - name: first_24h_weight_normalized_urine_output_ml_kg_hr
     term_name: ICU Stay
     target_table: mimiciv_icu.icustays
+    grain_key: [stay_id]
     certified: true
     description: >
-      First-24h weight-normalized urine output (mL/kg/hr) per ICU stay: total 24-hour
-      outputevents (valueuom = 'ml') divided by (Admission Weight Kg chartevents.itemid = 226512
-      * 24.0).
+      First-24h weight-normalized true urine output (mL/kg/hr) per ICU stay: sums canonical
+      MIT-LCP urine outputevents itemids (226559, 226560, 226561, 226584, 226563, 226564,
+      226565, 226567, 226557, 226558, 227488, 227489) subtracting GU irrigant 227488, using
+      LEFT JOIN + COALESCE(..., 0) so anuric stays are retained, divided by (stay-mean
+      Admission Weight Kg chartevents.itemid = 226512 * 24.0).
     expression: |
       WITH uo_24h AS (
           SELECT i.stay_id,
-                 SUM(oe.value) AS total_uo_ml
+                 COALESCE(SUM(
+                     CASE
+                         WHEN oe.itemid = 227488 THEN -oe.value
+                         ELSE oe.value
+                     END
+                 ), 0) AS total_uo_ml
           FROM mimiciv_icu.icustays i
-          JOIN mimiciv_icu.outputevents oe
+          LEFT JOIN mimiciv_icu.outputevents oe
             ON i.stay_id = oe.stay_id
+           AND oe.itemid IN (
+               226559, 226560, 226561, 226584, 226563, 226564,
+               226565, 226567, 226557, 226558, 227488, 227489
+           )
            AND LOWER(oe.valueuom) = 'ml'
            AND oe.charttime >= i.intime
            AND oe.charttime < i.intime + INTERVAL '24 hours'

@@ -47,7 +47,9 @@ def verify_pack_sql_live(
     *,
     timeout_ms: int = 5000,
 ) -> list[dict[str, Any]]:
-    """Execute every SQL attribute against live Postgres and assert >=1 row in <2s."""
+    """Execute every SQL attribute against live Postgres, assert >=1 row in <2s,
+    and verify strict grain-key uniqueness (COUNT(*) == COUNT(DISTINCT grain_key)).
+    """
     results: list[dict[str, Any]] = []
     with psycopg.connect(db_url) as conn, conn.cursor() as cur:
         cur.execute(f"SET statement_timeout = {int(timeout_ms)};")
@@ -56,15 +58,37 @@ def verify_pack_sql_live(
             sql = attr["expression"].strip()
             t0 = time.perf_counter()
             cur.execute(sql)
+            col_names = [d.name.lower() for d in (cur.description or [])]
             rows = cur.fetchall()
             elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
             if not rows:
                 raise AssertionError(f"SQL attribute {name!r} returned 0 rows.")
+
+            grain_key = [str(k).lower() for k in (attr.get("grain_key") or [])]
+            distinct_grain_count = len(rows)
+            if grain_key:
+                missing_cols = [k for k in grain_key if k not in col_names]
+                if missing_cols:
+                    raise AssertionError(
+                        f"SQL attribute {name!r} missing declared grain_key columns "
+                        f"{missing_cols} in result set {col_names}."
+                    )
+                key_indices = [col_names.index(k) for k in grain_key]
+                distinct_keys = {tuple(row[idx] for idx in key_indices) for row in rows}
+                distinct_grain_count = len(distinct_keys)
+                if distinct_grain_count != len(rows):
+                    raise AssertionError(
+                        f"SQL attribute {name!r} violated grain_key {grain_key}: "
+                        f"{len(rows)} total rows vs {distinct_grain_count} distinct keys."
+                    )
+
             results.append(
                 {
                     "name": name,
                     "target_table": attr.get("target_table", ""),
+                    "grain_key": grain_key,
                     "row_count": len(rows),
+                    "distinct_grain_count": distinct_grain_count,
                     "elapsed_ms": elapsed_ms,
                 }
             )
@@ -72,10 +96,15 @@ def verify_pack_sql_live(
 
 
 def build_eval_metadata_json(pack: dict[str, Any]) -> dict[str, Any]:
-    """Convert clinical pack Terms into NVIDIA/auto-ontology-eval metadata.json format."""
+    """Convert clinical pack Terms into NVIDIA/auto-ontology-eval metadata.json format.
+
+    Keys use bare table names (matching catalog_table.c.name in upstream
+    ontology_sql_eval.ingestion.enrich_graph) so table and column descriptions
+    stamp cleanly onto Auto Ontology's catalog without being skipped.
+    """
     metadata: dict[str, Any] = {}
     for term in pack.get("terms", []):
-        table_key = term["target_table"]
+        bare_table = term["target_table"].split(".", 1)[-1]
         cols = []
         for col in term.get("columns", []):
             entry: dict[str, Any] = {
@@ -85,10 +114,13 @@ def build_eval_metadata_json(pack: dict[str, Any]) -> dict[str, Any]:
             if col.get("value_examples"):
                 entry["value_examples"] = list(col["value_examples"])
             cols.append(entry)
-        metadata[table_key] = {
+        synonyms = term.get("synonyms") or []
+        syn_suffix = f" Synonyms: {', '.join(str(s) for s in synonyms)}." if synonyms else ""
+        metadata[bare_table] = {
             "description": (
-                f"[{term['name']} | Grain: {term.get('grain', 'unspecified')}] "
-                f"{term.get('description', '').strip()}"
+                f"[{term['name']} | Schema: {term['target_table']} | "
+                f"Grain: {term.get('grain', 'unspecified')}] "
+                f"{term.get('description', '').strip()}{syn_suffix}"
             ),
             "columns": cols,
         }

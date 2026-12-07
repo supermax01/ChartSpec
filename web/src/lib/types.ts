@@ -28,6 +28,14 @@ export interface ChartSpec {
   xKey: string;
   yKey: string;
   unit: string;
+  outcomeKey?: string;
+}
+
+export interface ControlBugComparison {
+  bug_title: string;
+  naive_sql: string;
+  wrong_summary: string;
+  certified_summary: string;
 }
 
 export interface PresetScenario {
@@ -47,6 +55,7 @@ export interface PresetScenario {
   };
   definitions_used: ClinicalDefinition[];
   ontology_sha256: string;
+  control_bug_comparison?: ControlBugComparison | null;
 }
 
 export interface StepTrace {
@@ -69,13 +78,44 @@ export interface QuerySession {
     edges: JoinGraphEdge[];
   };
   definitions_used: ClinicalDefinition[];
-  silent_trap_avoided: string;
+  silent_trap_avoided: string | null;
   ontology_sha256: string;
   steps: StepTrace[];
+  control_bug_comparison?: ControlBugComparison | null;
 }
 
 export interface LiveStatus {
   live_available: boolean;
+  server_reachable?: boolean;
+  auth_ready?: boolean;
   auto_ontology_url: string;
   preset_count: number;
+}
+
+export interface OntologyCatalogTerm {
+  name: string;
+  table: string;
+  schema: string;
+  bareTable: string;
+  grain: string;
+  role: string;
+  certified: boolean;
+  description: string;
+}
+
+export interface OntologyCatalogAttribute {
+  name: string;
+  term_name: string;
+  table: string;
+  grain: string;
+  certified: boolean;
+  description: string;
+  sql?: string;
+}
+
+export interface OntologyCatalog {
+  source: "live_auto_ontology" | "verified_local_pack";
+  ontology_sha256: string;
+  terms: OntologyCatalogTerm[];
+  sql_attributes: OntologyCatalogAttribute[];
 }

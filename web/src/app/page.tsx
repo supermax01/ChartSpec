@@ -1,17 +1,36 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { Activity, Database, Loader2, Play, Sparkles } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import {
+  Activity,
+  BookmarkCheck,
+  Database,
+  Loader2,
+  Play,
+  Radio,
+  Sparkles,
+} from "lucide-react";
 import demoData from "@/data/demoPresets.json";
 import { CohortResultPane } from "@/components/CohortResultPane";
 import { ProvenancePane } from "@/components/ProvenancePane";
 import { SqlJoinGraphPane } from "@/components/SqlJoinGraphPane";
+import {
+  analyzeSqlLineage,
+  DEFAULT_ONTOLOGY_CATALOG,
+  selectLiveChartSpec,
+} from "@/lib/sqlLineage";
 import { streamAutoOntologyChat } from "@/lib/sseClient";
-import type { LiveStatus, PresetScenario, QuerySession, StepTrace } from "@/lib/types";
+import type {
+  LiveStatus,
+  OntologyCatalog,
+  PresetScenario,
+  QuerySession,
+  StepTrace,
+} from "@/lib/types";
 
 const PRESETS = demoData.presets as PresetScenario[];
 
-function presetToSession(preset: PresetScenario): QuerySession {
+function presetToSession(preset: PresetScenario, latestSha?: string): QuerySession {
   return {
     mode: "verified_demo",
     question: preset.question,
@@ -22,11 +41,24 @@ function presetToSession(preset: PresetScenario): QuerySession {
     join_graph: preset.join_graph,
     definitions_used: preset.definitions_used,
     silent_trap_avoided: preset.silent_trap_avoided,
-    ontology_sha256: preset.ontology_sha256,
+    ontology_sha256: latestSha || preset.ontology_sha256,
+    control_bug_comparison: preset.control_bug_comparison ?? null,
     steps: [
-      { node: "retrieve", phase: "end", thought: "Resolved certified clinical Terms & SQL Attributes" },
-      { node: "run_sql", phase: "end", thought: "Validated table grain & unit filters" },
-      { node: "submit", phase: "end", thought: `Executed query on chartspec_clinical (${preset.row_count} rows)` },
+      {
+        node: "retrieve",
+        phase: "end",
+        thought: "Resolved certified clinical Terms & SQL Attributes",
+      },
+      {
+        node: "run_sql",
+        phase: "end",
+        thought: "Validated table grain & unit filters",
+      },
+      {
+        node: "submit",
+        phase: "end",
+        thought: `Verified fixture result on chartspec_clinical (${preset.row_count} rows)`,
+      },
     ],
   };
 }
@@ -34,9 +66,13 @@ function presetToSession(preset: PresetScenario): QuerySession {
 export default function HomePage() {
   const [selectedPresetId, setSelectedPresetId] = useState<string>(PRESETS[0].id);
   const [questionInput, setQuestionInput] = useState<string>(PRESETS[0].question);
+  const [catalog, setCatalog] = useState<OntologyCatalog>(DEFAULT_ONTOLOGY_CATALOG);
+  const catalogRef = useRef<OntologyCatalog>(DEFAULT_ONTOLOGY_CATALOG);
   const [session, setSession] = useState<QuerySession>(() => presetToSession(PRESETS[0]));
   const [status, setStatus] = useState<LiveStatus>({
     live_available: false,
+    server_reachable: false,
+    auth_ready: false,
     auto_ontology_url: "http://localhost:3000",
     preset_count: PRESETS.length,
   });
@@ -48,12 +84,27 @@ export default function HomePage() {
       .then((r) => r.json())
       .then((d: LiveStatus) => setStatus(d))
       .catch(() => {});
+
+    fetch("/api/ontology")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((cat: OntologyCatalog | null) => {
+        if (cat && Array.isArray(cat.terms)) {
+          catalogRef.current = cat;
+          setCatalog(cat);
+          setSession((prev) =>
+            prev.mode === "verified_demo"
+              ? { ...prev, ontology_sha256: cat.ontology_sha256 || prev.ontology_sha256 }
+              : prev,
+          );
+        }
+      })
+      .catch(() => {});
   }, []);
 
   const handleSelectPreset = (preset: PresetScenario) => {
     setSelectedPresetId(preset.id);
     setQuestionInput(preset.question);
-    setSession(presetToSession(preset));
+    setSession(presetToSession(preset, catalog.ontology_sha256));
     setErrorMsg(null);
   };
 
@@ -68,15 +119,40 @@ export default function HomePage() {
         handleSelectPreset(matched);
         return;
       }
-      setErrorMsg(
-        "Live Auto Ontology server (:3000) is offline. Start Docker Compose with your API keys to run custom questions, or select one of the 6 live-verified MIMIC-IV/FHIR cohort presets above.",
-      );
+      if (status.server_reachable && status.auth_ready === false) {
+        setErrorMsg(
+          "Auto Ontology (:3000) is reachable, but admin credentials were not loaded into the UI server. Start via `make ui-dev` (which sources root .env) or select one of the 6 verified presets above.",
+        );
+      } else {
+        setErrorMsg(
+          "Live Auto Ontology server (:3000) is offline. Start Docker Compose with your API keys to run custom questions, or select one of the 6 live-verified MIMIC-IV/FHIR cohort presets above.",
+        );
+      }
       return;
     }
 
     setRunning(true);
     setErrorMsg(null);
     const liveSteps: StepTrace[] = [];
+    let streamedSql = "";
+
+    // Immediately clear stale preset lineage, definitions, trap banners & rows
+    setSession({
+      mode: "live",
+      question: q,
+      proseResponse: undefined,
+      sql_code: "",
+      columns: [],
+      rows: [],
+      truncated: false,
+      chart: { title: q, xKey: "result", yKey: "result", unit: "" },
+      join_graph: { nodes: [], edges: [] },
+      definitions_used: [],
+      silent_trap_avoided: null,
+      ontology_sha256: catalogRef.current.ontology_sha256,
+      control_bug_comparison: null,
+      steps: [],
+    });
 
     try {
       await streamAutoOntologyChat(q, crypto.randomUUID(), {
@@ -90,28 +166,43 @@ export default function HomePage() {
           }));
         },
         onSql: (sql) => {
-          setSession((prev) => ({ ...prev, sql_code: sql }));
+          streamedSql = sql;
+          const thoughts = liveSteps.map((s) => s.thought || "").filter(Boolean);
+          const lineage = analyzeSqlLineage(sql, catalogRef.current, thoughts);
+          setSession((prev) => ({
+            ...prev,
+            mode: "live",
+            sql_code: sql,
+            join_graph: lineage.join_graph,
+            definitions_used: lineage.definitions_used,
+            silent_trap_avoided: lineage.silent_trap_avoided,
+          }));
         },
         onResult: (res) => {
-          const cols =
-            res.rows.length > 0 ? Object.keys(res.rows[0]) : ["result"];
-          const numericCol =
-            cols.find((c) => typeof res.rows[0]?.[c] === "number") ?? cols[0];
+          const finalSql = (res.sql_code || streamedSql || "").trim();
+          const cols = res.rows.length > 0 ? Object.keys(res.rows[0]) : [];
+          const thoughts = [
+            ...liveSteps.map((s) => s.thought || ""),
+            res.response || "",
+          ].filter(Boolean);
+          const lineage = analyzeSqlLineage(finalSql, catalogRef.current, thoughts);
+          const liveChart = selectLiveChartSpec(cols, res.rows, q);
+
           setSession((prev) => ({
             ...prev,
             mode: "live",
             question: q,
-            proseResponse: res.response,
-            sql_code: res.sql_code || prev.sql_code,
+            proseResponse: res.response || undefined,
+            sql_code: finalSql,
             columns: cols,
             rows: res.rows,
             truncated: res.truncated,
-            chart: {
-              title: q,
-              xKey: cols[0],
-              yKey: numericCol,
-              unit: "",
-            },
+            chart: liveChart,
+            join_graph: lineage.join_graph,
+            definitions_used: lineage.definitions_used,
+            silent_trap_avoided: lineage.silent_trap_avoided,
+            ontology_sha256: catalogRef.current.ontology_sha256,
+            control_bug_comparison: null,
           }));
         },
         onError: (msg) => setErrorMsg(msg),
@@ -126,7 +217,7 @@ export default function HomePage() {
   return (
     <div className="min-h-screen bg-slate-50">
       <header className="border-b border-slate-200 bg-white">
-        <div className="mx-auto flex max-w-[1600px] flex-wrap items-center justify-between gap-4 px-6 py-4">
+        <div className="mx-auto flex max-w-[1600px] flex-wrap items-center justify-between gap-4 px-6 py-3.5">
           <div className="flex items-center gap-3">
             <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-slate-900 text-white">
               <Activity className="h-5 w-5" />
@@ -141,31 +232,62 @@ export default function HomePage() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2 text-xs">
+          {/* Dual Trust & Provenance Header Pills */}
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span
+              className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 font-medium ${
+                session.mode === "live"
+                  ? "border-violet-200 bg-violet-50 text-violet-900"
+                  : "border-slate-200 bg-slate-100 text-slate-800"
+              }`}
+              title={
+                session.mode === "live"
+                  ? "Executed live against Auto Ontology & dynamically traced via SQL lineage"
+                  : "Viewing pre-verified deterministic cohort fixture from chartspec_clinical"
+              }
+            >
+              {session.mode === "live" ? (
+                <>
+                  <Radio className="h-3.5 w-3.5 text-violet-600" />
+                  Viewing: Live Query Execution
+                </>
+              ) : (
+                <>
+                  <BookmarkCheck className="h-3.5 w-3.5 text-slate-600" />
+                  Viewing: Verified Preset Fixture
+                </>
+              )}
+            </span>
+
             <span
               className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 font-medium ${
                 status.live_available
                   ? "border-emerald-200 bg-emerald-50 text-emerald-800"
-                  : "border-sky-200 bg-sky-50 text-sky-800"
+                  : status.server_reachable
+                    ? "border-amber-200 bg-amber-50 text-amber-900"
+                    : "border-sky-200 bg-sky-50 text-sky-800"
               }`}
             >
               <Database className="h-3.5 w-3.5" />
               {status.live_available
-                ? "Live Auto Ontology Connected (:3000)"
-                : "Verified Live-Postgres Preset Mode"}
+                ? "Live Auto Ontology (:3000)"
+                : status.server_reachable
+                  ? "Auto Ontology (:3000) • Auth Missing"
+                  : "Auto Ontology (:3000) Offline"}
             </span>
           </div>
         </div>
       </header>
 
-      <main className="mx-auto max-w-[1600px] space-y-4 px-6 py-5">
+      <main className="mx-auto max-w-[1600px] space-y-4 px-6 py-4">
         <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
           <div className="mb-3 flex flex-wrap items-center gap-2">
             <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">
               Verified Clinical Presets:
             </span>
             {PRESETS.map((preset) => {
-              const active = selectedPresetId === preset.id && session.mode === "verified_demo";
+              const active =
+                selectedPresetId === preset.id && session.mode === "verified_demo";
               return (
                 <button
                   key={preset.id}
