@@ -117,8 +117,23 @@ jobs:
       - name: Sync Python 3.13 environment
         run: uv sync
 
+      - name: Cache PhysioNet MIMIC-IV + FHIR demo downloads
+        uses: actions/cache@v4
+        with:
+          path: data/raw
+          key: physionet-mimic-iv-demo-2.2-fhir-2.1.0
+
       - name: Seed open-access MIMIC-IV Demo v2.2 & FHIR Demo v2.1.0 into Postgres 17
-        run: uv run chartspec seed --drop
+        run: |
+          for attempt in 1 2 3 4; do
+            uv run chartspec seed --download-only && break
+            if [ "$attempt" -eq 4 ]; then
+              echo "PhysioNet download failed after 4 attempts"
+              exit 1
+            fi
+            sleep $((attempt * 5))
+          done
+          uv run chartspec seed --skip-download --drop
 
       - name: Provision least-privilege chartspec_readonly role (standalone)
         run: uv run chartspec governance --ensure-readonly-role --readonly-only
