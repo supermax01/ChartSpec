@@ -3,6 +3,7 @@ name: Ontology Schema-Drift Guardrail
 on:
   push:
     branches: [main]
+  workflow_dispatch:
   pull_request:
     branches: [main]
     paths:
@@ -34,8 +35,10 @@ jobs:
       - name: Sync Python 3.13 environment
         run: uv sync
 
-      - name: Verify chartspec CLI entrypoint
-        run: uv run chartspec --help
+      - name: Verify chartspec CLI entrypoint & version
+        run: |
+          uv run chartspec --version
+          uv run chartspec --help
 
       - name: Lint with ruff
         run: uv run ruff check services/ chartspec/ scripts/ tests/
@@ -43,8 +46,22 @@ jobs:
       - name: Run unit tests (offline suite)
         run: uv run pytest -v -k "not live_postgres"
 
-      - name: Check schema drift and clinical AST contracts against certified ontology and 75 gold queries
-        run: uv run python scripts/check_ontology_drift.py --check-contracts --markdown-out drift_report.md
+      - name: Check schema drift and clinical AST contracts against certified ontology and gold queries
+        run: uv run chartspec drift --check-contracts --pack sepsis3_sofa --markdown-out drift_report.md
+
+      - name: Self-check compiled certified SQL attributes with chartspec lint
+        run: |
+          uv run python -c "
+          from pathlib import Path
+          from chartspec.ontology.pack import load_clinical_pack_with_addons
+          pack = load_clinical_pack_with_addons(Path('ontology/clinical_pack.spec.yaml'), ['sepsis3_sofa'])
+          out = Path('/tmp/chartspec_certified_attrs.sql')
+          out.write_text(';\n'.join(a['expression'].strip().rstrip(';') for a in pack['sql_attributes']) + ';\n', encoding='utf-8')
+          "
+          uv run chartspec lint /tmp/chartspec_certified_attrs.sql
+
+      - name: Verify materialized view DDL compilation (dry-run)
+        run: uv run chartspec materialize --dry-run --json > /tmp/materialized_views.json
 
   web-build:
     runs-on: ubuntu-latest
@@ -63,3 +80,57 @@ jobs:
 
       - name: Install dependencies & verify Next.js production build
         run: npm ci && npm run build
+
+  live-postgres-integration:
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: chartspec_clinical
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      POSTGRES_HOST: localhost
+      POSTGRES_PORT: "5432"
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      CLINICAL_DB_NAME: chartspec_clinical
+      CLINICAL_DB_URL: postgresql://postgres:postgres@localhost:5432/chartspec_clinical
+      CLINICAL_READONLY_DB_URL: postgresql://chartspec_readonly:chartspec-readonly-dev@localhost:5432/chartspec_clinical
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Sync Python 3.13 environment
+        run: uv sync
+
+      - name: Seed open-access MIMIC-IV Demo v2.2 & FHIR Demo v2.1.0 into Postgres 17
+        run: uv run chartspec seed --drop
+
+      - name: Provision least-privilege chartspec_readonly role (standalone)
+        run: uv run chartspec governance --ensure-readonly-role --readonly-only
+
+      - name: Run live PostgreSQL test suite
+        run: uv run pytest -v -m live_postgres
+
+      - name: Run live schema drift & clinical data contracts
+        run: uv run chartspec drift --check-live-db --check-contracts --pack sepsis3_sofa
+
+      - name: Materialize certified clinical views & benchmark speedup
+        run: uv run chartspec materialize --benchmark --json
+
+      - name: Verify ChartSpec-Bench v1 live oracle baseline (100/100)
+        run: uv run chartspec bench --adapter oracle --json

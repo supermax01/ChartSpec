@@ -15,6 +15,7 @@ flowchart TB
     icu["mimiciv_icu\n(9 tables, 140 ICU stays)"]
     fhir["fhir_r4\n(7 views/tables: 33,207 SOF v2\n/ 33,752 materialized rows)"]
     ro["chartspec_readonly Role\n(SELECT-only + default_transaction_read_only=on)"]
+    mviews["chartspec_views Materialized Views\n(14 certified views, 41.03x speedup)"]
   end
 
   subgraph ao["Semantic & Agent Plane (NVIDIA Auto Ontology)"]
@@ -26,21 +27,22 @@ flowchart TB
   end
 
   subgraph mgw["Model Gateway v2 (:4000)"]
-    router["OpenAI / Claude / Gemini Router\n(Incremental SSE + Tool Round-Trip)"]
+    router["OpenAI-Compatible / Claude / Gemini Router\n(Ollama, vLLM, OpenRouter, Groq, OpenAI, Claude, Gemini)"]
     pcache["Anthropic 3-Breakpoint\nEphemeral Prompt Cache"]
-    ecache["2048-d Embedding Injector\n+ SHA-256 EmbeddingLRUCache"]
+    ecache["2048-d Embedding Injector\n+ JSONL-Backed EmbeddingLRUCache"]
     rerank["Cosine Rerank Shim\n(/v1/rerank + /v1/ranking)"]
   end
 
   subgraph cli_ui["Verification, Governance & CI Plane"]
-    cli["Unified chartspec CLI\n(doctor, seed, apply, governance, export,\ndrift, verify-receipt, compile-fhir)"]
-    ws["3-Pane Clinical Workspace (:3010)\n(Cohort Chart + SVG Join Graph + SHA-256 Receipt)"]
-    contracts["SQLGlot AST Drift & Clinical Contracts\n(ontology/clinical_contracts.yaml)"]
+    cli["Unified chartspec CLI (12 Subcommands)\n(doctor, seed, apply, governance, export, drift,\nverify-receipt, compile-fhir, lint, materialize, bench, init-pack)"]
+    ws["3-Pane Workspace (:3010) & /ehr CUA Sandbox\n(Cohort Chart + SVG Join Graph + Ed25519 Receipt)"]
+    contracts["Zero-Docker Linter (11 AST Rules) & Contracts\n(ontology/clinical_contracts.yaml)"]
   end
 
   rawfhir --> sofv2 --> fhir
+  hosp & icu & fhir --> mviews
   hosp & icu & fhir --> ing --> cat
-  hosp & icu & fhir <--> ro <--> api
+  hosp & icu & fhir & mviews <--> ro <--> api
   cat <--> api <--> proxy
   ing & api <--> router
   router --> pcache
@@ -56,13 +58,13 @@ flowchart TB
 
 | Service | Default Port | Implementation | Responsibility |
 |---|---:|---|---|
-| `postgres` | `:5432` | PostgreSQL 17 + `pgvector` | Hosts `chartspec_clinical` (`mimiciv_hosp`, `mimiciv_icu`, `fhir_r4`, `chartspec_readonly`) and Auto Ontology's `halfvec(2048)` catalog |
-| `model-gateway` | `:4000` | [../services/model_gateway/app.py](../services/model_gateway/app.py) | OpenAI / Anthropic Claude / Google Gemini chat + tool + SSE translation, `2048`-d embeddings, LRU cache, and cosine rerank |
+| `postgres` | `:5432` | PostgreSQL 17 + `pgvector` | Hosts `chartspec_clinical` (`mimiciv_hosp`, `mimiciv_icu`, `fhir_r4`, `chartspec_views`, `chartspec_readonly`) and Auto Ontology's `halfvec(2048)` catalog |
+| `model-gateway` | `:4000` | [../services/model_gateway/app.py](../services/model_gateway/app.py) | Universal OpenAI-compatible (Ollama/vLLM/OpenRouter/Groq/OpenAI) + Anthropic Claude + Google Gemini router, `2048`-d embeddings, JSONL LRU cache, and cosine rerank |
 | `auto-ontology-ingestion` | `:3002` | `vendor/auto-ontology` | Schema profiling, column statistics, FK discovery, and initial semantic compilation |
 | `auto-ontology-backend` | `:3001` | `vendor/auto-ontology` | FastAPI catalog DAL, Semantic Zones, PII withholding, rule engine, and LangGraph Text-to-SQL agent |
 | `auto-ontology-frontend` | `:3000` | `vendor/auto-ontology` | Next.js Better Auth session gateway injecting `x-auto-ontology-user-id` into `:3001` |
 | `auto-ontology-mcp` | `:3003` | [../scripts/run_mcp.sh](../scripts/run_mcp.sh) | Streamable HTTP Model Context Protocol endpoint (`/mcp`) for external coding/clinical assistants |
-| `chartspec-ui` | `:3010` | [../web/](../web/) | Next.js 15 3-Pane Clinical Verification Workspace & SHA-256 attestation issuer |
+| `chartspec-ui` | `:3010` | [../web/](../web/) | Next.js 15 3-Pane Clinical Verification Workspace, `/ehr` Read-Only EHR Chart Sandbox, and SHA-256/Ed25519 attestation issuer |
 
 ---
 
@@ -88,8 +90,9 @@ Statistical schema compilation discovers table structures and syntactic foreign 
 
 NVIDIA Auto Ontology emits OpenAI-compatible `/v1/chat/completions`, `/v1/embeddings`, and NIM `/v1/ranking` calls and stores vectors in PostgreSQL `pgvector` columns typed strictly as `halfvec(2048)`. [../services/model_gateway/app.py](../services/model_gateway/app.py) bridges three frontier model ecosystems behind a single stateless FastAPI service on `:4000`:
 
-### A. Multi-Provider Chat, Tool Calling & Incremental SSE
-- **OpenAI Direct Forwarding:** Models matching `gpt-*` or `o*` forward directly to `OPENAI_BASE_URL/chat/completions`.
+### A. Multi-Provider Chat, Tool Calling & Universal OpenAI-Compatible Routing
+- **Universal Split Chat & Embeddings Routing:** `OPENAI_CHAT_BASE_URL` / `OPENAI_CHAT_API_KEY` and `OPENAI_EMBED_BASE_URL` / `OPENAI_EMBED_API_KEY` independently configure chat and embeddings providers while falling back cleanly to `OPENAI_BASE_URL` / `OPENAI_API_KEY`. Any non-Claude, non-Gemini model forwards directly to the resolved OpenAI-compatible `/chat/completions` endpoint (OpenAI, **Ollama**, **vLLM**, **OpenRouter**, **Groq**).
+- **Keyless Local Inference (`ALLOW_KEYLESS_LOCAL_OPENAI=true`):** Requests targeting local hosts (`localhost`, `127.0.0.1`, `::1`, `host.docker.internal`, `ollama`, `vllm`) omit the `Authorization` header when no API key is configured, enabling zero-key Ollama/vLLM deployments alongside optional `GATEWAY_FAST_MODEL` overrides.
 - **Anthropic Claude Native Translation (`_is_claude_model`):**
   - Translates OpenAI messages, JSON schemas, and `tools` / `tool_calls` into native Anthropic `POST /v1/messages` payloads (`anthropic-version: 2023-06-01`) with `output_config: {"effort": "medium"}` (configurable via `ANTHROPIC_REASONING_EFFORT`).
   - Injects **3-breakpoint ephemeral prompt caching** (`cache_control: {"type": "ephemeral"}`) across the system prompt, the tool catalog tail, and the latest conversation turn prefix. In the 75-question 3-arm benchmark, this achieved a **`59.9%` cached input token hit rate** on Arm 2 (`18,269.7` of `30,489.2` mean input tokens cached), reducing total token consumption **7.4% below single-shot raw DDL prompting**.
@@ -98,10 +101,11 @@ NVIDIA Auto Ontology emits OpenAI-compatible `/v1/chat/completions`, `/v1/embedd
   - Activated automatically for `gemini-*`, `google/gemini-*`, or `models/gemini-*` when `GEMINI_API_KEY` is configured (`"gemini_configured": true` in `GET /health`).
   - Translates system prompts into `systemInstruction`, sanitizes JSON tool schemas into `functionDeclarations`, round-trips `functionCall` / `functionResponse` parts, filters internal `thought` parts out of user-facing content, maps `cachedContentTokenCount` usage metrics, and streams `:streamGenerateContent?alt=sse` incrementally as OpenAI SSE chunks.
 
-### B. 2048-d Embedding Enforcement & Content-Addressed LRU Reranker
+### B. 2048-d Embedding Enforcement, JSONL Persistence & Content-Addressed Reranker
 - **`POST /v1/embeddings`:** Enforces `dimensions=2048` on OpenAI `text-embedding-3-large` so vectors match Auto Ontology's `halfvec(2048)` schema without dimension-mismatch errors.
-- **`EmbeddingLRUCache`:** Caches `(model, dimensions, text)` vectors in memory (`maxsize=4096`), keyed by `SHA-256(model \0 dimensions \0 text)`. Batch requests fetch only cache misses from OpenAI and merge cached vectors in original index order.
+- **`EmbeddingLRUCache` (with Optional JSONL Persistence):** Caches `(model, dimensions, text)` vectors in memory (`maxsize=4096`) and optionally persists entries to disk via `EMBED_CACHE_PATH` (JSONL), keyed by `SHA-256(model \0 dimensions \0 text)`. Batch requests fetch only cache misses and merge cached vectors in original index order.
 - **`POST /v1/rerank`, `/v1/reranking`, `/v1/ranking`:** Computes exact cosine similarity over normalized `2048`-d vectors from `EmbeddingLRUCache`, eliminating external NIM reranker container dependencies during local development and CI benchmarking.
+- **`GET /health` Telemetry:** Exposes `openai_chat_configured`, `openai_embed_configured`, `chat_base_url`, `embed_base_url`, `embed_cache_hits`, `embed_cache_misses`, and `embed_cache_size`.
 
 ---
 
@@ -129,6 +133,10 @@ Implemented in [../chartspec/fhir_bridge/view_runner.py](../chartspec/fhir_bridg
 | Query Performance | Fast (`MATERIALIZED VIEW` or GIN-indexed `JSONB`) | Fastest (`B-tree` indexed typed columns, `<20 ms`) |
 | Row Parity on Demo | **33,207 / 33,207 exact row match (`0` diff across 7 primary profiles)** | **33,752 materialized rows (`33,207` primary + `545` `MimicConditionED`)** |
 
+### Mode 3: Materialized Certified Clinical Views (`chartspec materialize`)
+Implemented in [../chartspec/ontology/materializer.py](../chartspec/ontology/materializer.py), ChartSpec compiles all `14` certified SQL attributes (`11` base ICU/FHIR metrics + `3` Sepsis-3/SOFA metrics) into idempotent PostgreSQL materialized views under `chartspec_views.<attr_name>`, attaches unique `grain_key` indexes, grants `USAGE` and `SELECT` to `chartspec_readonly`, and verifies `100%` row-count parity (`14/14` views) against the raw CTE definitions:
+- **Measured 5-Iteration Speedup (`benchmark_view_speedup`):** Total raw CTE latency **`240.358 ms`** vs. materialized views **`5.858 ms`** (**`41.03x` aggregate speedup**), per-view median `1.732 ms -> 0.429 ms` (`4.54x` median view speedup), and `sepsis3_physiological_vs_icd_cohort` **`110.952 ms -> 0.576 ms` (`192.62x`)**.
+
 ---
 
 ## 5. Semantic Governance, PII Vector Withholding & `chartspec_readonly`
@@ -148,21 +156,23 @@ Inside Auto Ontology's DAL (`resolve_accessible_catalog_ids(zone_ids)`), zone as
 - Applies explicit `PII` column attachments (`mimiciv_hosp.patients.dod`, `mimiciv_hosp.admissions.deathtime`, `fhir_r4.fhir_patient.birth_date`) plus three `/api/rules` auto-tagging rules (`birth_date`, `death`, `anchor_year` over PascalCase `filters.objects: ["Column"]`).
 - Attaching `PII` triggers Auto Ontology's `withhold_pii_column_values()`, which immediately sets `sample_values = NULL` on `catalog_column` and deletes/re-embeds `SAMPLE_VALUES_MARKER` vectors in `pgvector` so raw birth/death dates never appear in schema prompts or UI previews.
 
-### C. Least-Privilege `chartspec_readonly` Role & Cryptographic Attestation
-- **Database Enforcement:** [../data/ddl/00_create_clinical_db.sql](../data/ddl/00_create_clinical_db.sql) and `ensure_readonly_postgres_role()` provision `chartspec_readonly` with `SELECT`-only privileges across `mimiciv_hosp`, `mimiciv_icu`, and `fhir_r4` plus `ALTER ROLE chartspec_readonly SET default_transaction_read_only = on`.
-- **Tamper-Evident Receipts (`chartspec-attestation-v2`):** [../chartspec/governance/attestation.py](../chartspec/governance/attestation.py) and Pane 3 of the UI ([../web/src/components/ProvenancePane.tsx](../web/src/components/ProvenancePane.tsx)) bind `ontology_sha256`, `sql_sha256`, `result_sha256`, `row_count`, `join_graph`, `definitions_used`, and `governance` policy state into a downloadable JSON receipt.
-- **Offline + Live Verification (`uv run chartspec verify-receipt <file> --reexecute`):** Validates SHA-256 digests (supporting both V8 `JSON.stringify` integer-float normalization and Python sorted-key canonical JSON), inspects the SQL AST with SQLGlot to block any DDL/DML or unapproved raw PHI column projection (`dod`, `birth_date`, `deathtime`, `anchor_year`, or `SELECT *` on PII tables), and optionally re-executes `sql_code` inside a read-only transaction to prove bit-exact cohort reproducibility.
+### C. Least-Privilege `chartspec_readonly` Role, Ed25519 Receipts & `/ehr` Sandbox
+- **Database Enforcement:** [../data/ddl/00_create_clinical_db.sql](../data/ddl/00_create_clinical_db.sql) and `ensure_readonly_postgres_role()` (`uv run chartspec governance --ensure-readonly-role --readonly-only` standalone in CI) provision `chartspec_readonly` with `SELECT`-only privileges across `mimiciv_hosp`, `mimiciv_icu`, `fhir_r4`, and `chartspec_views` plus `ALTER ROLE chartspec_readonly SET default_transaction_read_only = on`.
+- **Tamper-Evident Ed25519 Receipts (`chartspec-attestation-v2`):** [../chartspec/governance/attestation.py](../chartspec/governance/attestation.py), [../chartspec/governance/signing.py](../chartspec/governance/signing.py), and Pane 3 of the UI ([../web/src/components/ProvenancePane.tsx](../web/src/components/ProvenancePane.tsx)) bind `ontology_sha256`, `sql_sha256`, `result_sha256`, `row_count`, `join_graph`, `definitions_used`, and `governance` policy state into a downloadable JSON receipt supporting optional Ed25519 asymmetric signatures (`generate_ed25519_keypair`, `sign_attestation_receipt`, `verify_attestation_signature`).
+- **Offline + Live Verification (`uv run chartspec verify-receipt <file> [--pubkey <pub.pem>] [--require-signature] [--reexecute]`):** Validates SHA-256 digests (supporting both V8 `JSON.stringify` integer-float normalization and Python sorted-key canonical JSON), verifies Ed25519 signatures (preserving backward compatibility for unsigned `v1`/`v2` receipts when `--require-signature` is unset), inspects the SQL AST with SQLGlot to block DDL/DML or raw PHI projection, and optionally re-executes `sql_code` read-only.
+- **Sanitized Read-Only `/ehr` Sandbox:** [../scripts/generate_ehr_demo_fixtures.py](../scripts/generate_ehr_demo_fixtures.py) exports all `100` patients (`275` admissions, `140` ICU stays, `83` Sepsis-3 stays, `26` ICD sepsis stays, `48` KDIGO AKI stays, `52` vasopressor stays) strictly over `chartspec_readonly` into [../web/src/data/ehrDemoCharts.json](../web/src/data/ehrDemoCharts.json) with `dod`, `birth_date`, and `deathtime` redacted as `"[PHI REDACTED]"`, powering `/api/ehr` ([../web/src/app/api/ehr/route.ts](../web/src/app/api/ehr/route.ts)) and `/ehr` ([../web/src/components/EhrChartExplorer.tsx](../web/src/components/EhrChartExplorer.tsx)) for EHR Computer-Use Agents.
 
 ---
 
-## 6. Offline SQLGlot AST Drift Guardrail & Live Clinical Data Contracts
+## 6. Zero-Docker SQL Linter, Drift Guardrail, Pack Scaffolder & Live Postgres 17 CI
 
-Implemented in [../chartspec/drift/detector.py](../chartspec/drift/detector.py), [../chartspec/drift/contracts.py](../chartspec/drift/contracts.py), and [../ontology/clinical_contracts.yaml](../ontology/clinical_contracts.yaml), and executed on every pull request in [../.github/workflows/ontology-guardrail.yml](../.github/workflows/ontology-guardrail.yml) (`uv run chartspec drift --check-contracts [--check-live-db]`):
+Implemented in [../chartspec/drift/linter.py](../chartspec/drift/linter.py), [../chartspec/drift/detector.py](../chartspec/drift/detector.py), [../chartspec/drift/contracts.py](../chartspec/drift/contracts.py), [../chartspec/ontology/scaffold.py](../chartspec/ontology/scaffold.py), and [../ontology/clinical_contracts.yaml](../ontology/clinical_contracts.yaml), and executed in [../.github/workflows/ontology-guardrail.yml](../.github/workflows/ontology-guardrail.yml):
 
-1. **DDL Schema-Drift Guardrail (`detector.py`):**
-   - Parses `data/ddl/{mimiciv_hosp,mimiciv_icu,fhir_r4}.sql` (`38` tables) with SQLGlot (`postgres` dialect) to build an authoritative schema catalog.
-   - Qualifies table, CTE, and column references across all `22` certified Terms, `8` cross-schema Semantic FKs, all certified SQL Attributes, and all `75` benchmark gold SQL queries — catching renamed columns, dropped tables, or broken CTE aliases offline in `<1 second`.
-2. **Static Clinical AST Contracts (`contracts.py` — Runs Offline in CI):**
-   - Verifies structural clinical safety rules on every SQL attribute AST: non-empty `grain_key` projected in outer `SELECT`, `LOWER(amountuom) = 'ml'` and forbidden Cartesian co-join of `inputevents` + `outputevents` on fluid balance, mandatory `subject_id` join with **forbidden `hadm_id` join** on `labevents` for KDIGO AKI and first-24h lactate, Vasopressin `222315 / 60.0 * 2.5` NEE scaling, `DISTINCT ON (mimic_hadm_id)` + `'ADMITTED'` ED-to-ICU disambiguation, and all 6-organ SOFA itemids.
-3. **Live PostgreSQL Data Contracts (`--check-live-db`):**
-   - Executes all `14` certified SQL attributes read-only against `chartspec_clinical` to enforce `COUNT(*) == COUNT(DISTINCT grain_key)`, row-count bounds, physiological range bounds (e.g., Shock Index `0.1..5.0`, NEE `>0..10.0 mcg/kg/min`, Urine Output `0..30 mL/kg/hr`, SOFA organ scores `0..4` and total `0..24`), `0` `NaN`/`Infinity` floating-point values, and cross-query relational invariants (e.g., `patient_28d_deaths <= stay_28d_deaths` and `concordant_sepsis <= sepsis3_physiological` & `<= sepsis_icd`).
+1. **Zero-Docker Clinical SQL Linter (`linter.py` — `chartspec lint`):**
+   - Statically inspects arbitrary PostgreSQL `SELECT` / `WITH` queries or `.sql` files (`-` for stdin) via SQLGlot against 11 clinical rules (`UNIT-001`..`UNIT-003`, `CLIN-001`..`CLIN-003`, `GRAIN-001`..`GRAIN-003`, `PHI-001` with `--no-strict-phi`, and `SAFETY-001`), emitting human text, JSON, or **SARIF 2.1.0** (`--sarif`). All `14` certified SQL attributes pass with `0` errors and `0` warnings.
+2. **DDL Schema-Drift Guardrail (`detector.py` — `chartspec drift`):**
+   - Parses `data/ddl/{mimiciv_hosp,mimiciv_icu,fhir_r4}.sql` (`38` tables) with SQLGlot (`postgres` dialect) to build an authoritative schema catalog and qualifies references across all `22` certified Terms, `8` cross-schema Semantic FKs, all certified SQL Attributes, and all `75` benchmark gold queries in `<1 second`.
+3. **Static Clinical AST Contracts & Pack Scaffolder (`contracts.py` & `scaffold.py`):**
+   - Enforces structural safety rules on every SQL attribute AST, while `uv run chartspec init-pack <name>` scaffolds modular `.spec.yaml`, `.contracts.yaml`, and `pytest` files that pass `load_clinical_pack`, `check_clinical_contracts`, and `lint_clinical_sql` out of the box.
+4. **Live PostgreSQL 17 Integration CI & ChartSpec-Bench v1 (`--check-live-db`, `chartspec bench`):**
+   - On `push` to `main` and `workflow_dispatch`, GitHub Actions boots a `postgres:17` service container, seeds MIMIC-IV + FHIR Demo data (`chartspec seed --drop`), provisions `chartspec_readonly` (`chartspec governance --ensure-readonly-role --readonly-only`), runs `pytest -v -m live_postgres`, executes all `14` live attribute bounds + `3` relational invariants (`chartspec drift --check-live-db --check-contracts --pack sepsis3_sofa`), materializes & benchmarks all `14` views (`chartspec materialize --benchmark`), and verifies the `100/100` [ChartSpec-Bench v1](BENCHMARK.md) live oracle baseline (`chartspec bench --adapter oracle`).

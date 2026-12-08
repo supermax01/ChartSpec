@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import {
   Activity,
   BookmarkCheck,
@@ -9,6 +10,7 @@ import {
   Play,
   Radio,
   Sparkles,
+  Stethoscope,
 } from "lucide-react";
 import demoData from "@/data/demoPresets.json";
 import { CohortResultPane } from "@/components/CohortResultPane";
@@ -275,6 +277,14 @@ export default function HomePage() {
                   ? "Auto Ontology (:3000) • Auth Missing"
                   : "Auto Ontology (:3000) Offline"}
             </span>
+
+            <Link
+              href="/ehr"
+              className="inline-flex items-center gap-1.5 rounded-full border border-slate-900 bg-slate-900 px-3 py-1 font-medium text-white transition hover:bg-slate-800"
+            >
+              <Stethoscope className="h-3.5 w-3.5" />
+              EHR Chart Sandbox
+            </Link>
           </div>
         </div>
       </header>

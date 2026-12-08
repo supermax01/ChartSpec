@@ -20,11 +20,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import threading
 import time
 import uuid
 from collections import OrderedDict
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 import numpy as np
@@ -40,6 +43,11 @@ class Settings(BaseSettings):
     anthropic_api_key: str = ""
     gemini_api_key: str = ""
     openai_base_url: str = "https://api.openai.com/v1"
+    openai_chat_base_url: str = ""
+    openai_chat_api_key: str = ""
+    openai_embed_base_url: str = ""
+    openai_embed_api_key: str = ""
+    allow_keyless_local_openai: bool = True
     anthropic_base_url: str = "https://api.anthropic.com/v1"
     gemini_base_url: str = "https://generativelanguage.googleapis.com/v1beta"
     openai_embed_model: str = "text-embedding-3-large"
@@ -49,7 +57,14 @@ class Settings(BaseSettings):
     anthropic_relax_tool_choice: bool = True
     anthropic_prompt_caching: bool = True
     embed_cache_maxsize: int = 4096
+    embed_cache_path: str = ""
+    gateway_fast_model: str = ""
     gateway_request_timeout_s: float = 180.0
+
+
+_LOCAL_OPENAI_HOSTS = frozenset(
+    {"localhost", "127.0.0.1", "::1", "host.docker.internal", "ollama", "vllm"}
+)
 
 
 _PLACEHOLDER_KEY_MARKERS = (
@@ -74,14 +89,89 @@ def _is_valid_api_key(raw: str) -> bool:
     return not any(marker in lower for marker in _PLACEHOLDER_KEY_MARKERS)
 
 
-class EmbeddingLRUCache:
-    """In-memory content-addressed LRU cache for (model, dimensions, text) embeddings."""
+def _is_local_openai_url(base_url: str) -> bool:
+    host = (urlparse((base_url or "").strip()).hostname or "").lower()
+    return host in _LOCAL_OPENAI_HOSTS
 
-    def __init__(self, maxsize: int = 4096) -> None:
+
+def _resolve_chat_endpoint(cfg: Settings) -> tuple[str, str]:
+    base_url = (
+        (cfg.openai_chat_base_url or "").strip()
+        or (cfg.openai_base_url or "").strip()
+        or "https://api.openai.com/v1"
+    )
+    api_key = (cfg.openai_chat_api_key or "").strip() or (cfg.openai_api_key or "").strip()
+    return base_url, api_key
+
+
+def _resolve_embed_endpoint(cfg: Settings) -> tuple[str, str]:
+    base_url = (
+        (cfg.openai_embed_base_url or "").strip()
+        or (cfg.openai_base_url or "").strip()
+        or "https://api.openai.com/v1"
+    )
+    api_key = (cfg.openai_embed_api_key or "").strip() or (cfg.openai_api_key or "").strip()
+    return base_url, api_key
+
+
+def _is_openai_endpoint_configured(
+    base_url: str,
+    api_key: str,
+    *,
+    allow_keyless_local: bool,
+) -> bool:
+    if _is_valid_api_key(api_key):
+        return True
+    return allow_keyless_local and _is_local_openai_url(base_url)
+
+
+def _build_openai_headers(api_key: str) -> dict[str, str]:
+    headers = {"Content-Type": "application/json"}
+    if _is_valid_api_key(api_key):
+        headers["Authorization"] = f"Bearer {api_key.strip()}"
+    return headers
+
+
+class EmbeddingLRUCache:
+    """Content-addressed LRU cache for embeddings with optional JSONL disk persistence."""
+
+    def __init__(
+        self,
+        maxsize: int = 4096,
+        cache_path: str | Path | None = None,
+    ) -> None:
         self.maxsize = max(0, int(maxsize))
         self._store: OrderedDict[str, list[float]] = OrderedDict()
         self.hits = 0
         self.misses = 0
+        self._lock = threading.Lock()
+        raw_path = str(cache_path or "").strip()
+        self._cache_path: Path | None = Path(raw_path) if raw_path else None
+        if self._cache_path is not None and self.maxsize > 0:
+            self._load_from_disk()
+
+    def _load_from_disk(self) -> None:
+        if self._cache_path is None or not self._cache_path.exists():
+            return
+        with self._cache_path.open("r", encoding="utf-8") as fh:
+            for line in fh:
+                raw = line.strip()
+                if not raw:
+                    continue
+                try:
+                    record = json.loads(raw)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(record, dict):
+                    continue
+                key = record.get("key")
+                vec = record.get("vector")
+                if not isinstance(key, str) or not key or not isinstance(vec, list):
+                    continue
+                self._store[key] = [float(x) for x in vec]
+                self._store.move_to_end(key)
+                while len(self._store) > self.maxsize:
+                    self._store.popitem(last=False)
 
     @staticmethod
     def _make_key(model: str, dimensions: int, text: str) -> str:
@@ -93,22 +183,30 @@ class EmbeddingLRUCache:
             self.misses += 1
             return None
         key = self._make_key(model, dimensions, text)
-        vec = self._store.get(key)
-        if vec is None:
-            self.misses += 1
-            return None
-        self._store.move_to_end(key)
-        self.hits += 1
-        return vec
+        with self._lock:
+            vec = self._store.get(key)
+            if vec is None:
+                self.misses += 1
+                return None
+            self._store.move_to_end(key)
+            self.hits += 1
+            return vec
 
     def put(self, model: str, dimensions: int, text: str, vector: list[float]) -> None:
         if self.maxsize <= 0:
             return
         key = self._make_key(model, dimensions, text)
-        self._store[key] = list(vector)
-        self._store.move_to_end(key)
-        while len(self._store) > self.maxsize:
-            self._store.popitem(last=False)
+        vec = [float(x) for x in vector]
+        with self._lock:
+            is_new = key not in self._store
+            self._store[key] = vec
+            self._store.move_to_end(key)
+            while len(self._store) > self.maxsize:
+                self._store.popitem(last=False)
+            if is_new and self._cache_path is not None:
+                self._cache_path.parent.mkdir(parents=True, exist_ok=True)
+                with self._cache_path.open("a", encoding="utf-8") as fh:
+                    fh.write(json.dumps({"key": key, "vector": vec}) + "\n")
 
     def __len__(self) -> int:
         return len(self._store)
@@ -1052,7 +1150,12 @@ async def _embed_with_openai(
     texts: list[str],
     cache: EmbeddingLRUCache | None = None,
 ) -> list[list[float]]:
-    if not _is_valid_api_key(settings.openai_api_key):
+    embed_base_url, embed_api_key = _resolve_embed_endpoint(settings)
+    if not _is_openai_endpoint_configured(
+        embed_base_url,
+        embed_api_key,
+        allow_keyless_local=settings.allow_keyless_local_openai,
+    ):
         raise HTTPException(
             status_code=500,
             detail="OPENAI_API_KEY is not configured or still set to placeholder in model-gateway.",
@@ -1078,11 +1181,8 @@ async def _embed_with_openai(
             missing_slots[txt].append(idx)
 
     if missing_texts:
-        url = f"{settings.openai_base_url.rstrip('/')}/embeddings"
-        headers = {
-            "Authorization": f"Bearer {settings.openai_api_key}",
-            "Content-Type": "application/json",
-        }
+        url = f"{embed_base_url.rstrip('/')}/embeddings"
+        headers = _build_openai_headers(embed_api_key)
         req_body = {
             "model": model,
             "input": missing_texts,
@@ -1149,7 +1249,10 @@ def create_app(
                 await application.state.http_client.aclose()
 
     application = FastAPI(title="ChartSpec Model Gateway", lifespan=lifespan)
-    embedding_cache = EmbeddingLRUCache(maxsize=cfg.embed_cache_maxsize)
+    embedding_cache = EmbeddingLRUCache(
+        maxsize=cfg.embed_cache_maxsize,
+        cache_path=cfg.embed_cache_path,
+    )
     application.state.embedding_cache = embedding_cache
 
     def _get_client(request: Request) -> httpx.AsyncClient:
@@ -1157,19 +1260,43 @@ def create_app(
 
     @application.get("/health")
     async def health() -> dict[str, Any]:
+        chat_base_url, chat_api_key = _resolve_chat_endpoint(cfg)
+        embed_base_url, embed_api_key = _resolve_embed_endpoint(cfg)
+        chat_configured = _is_openai_endpoint_configured(
+            chat_base_url,
+            chat_api_key,
+            allow_keyless_local=cfg.allow_keyless_local_openai,
+        )
+        embed_configured = _is_openai_endpoint_configured(
+            embed_base_url,
+            embed_api_key,
+            allow_keyless_local=cfg.allow_keyless_local_openai,
+        )
         return {
             "status": "ok",
             "embed_model": cfg.openai_embed_model,
             "embed_dimensions": cfg.embed_dimensions,
             "anthropic_reasoning_effort": cfg.anthropic_reasoning_effort,
-            "openai_configured": _is_valid_api_key(cfg.openai_api_key),
+            "openai_configured": chat_configured or embed_configured,
+            "openai_chat_configured": chat_configured,
+            "openai_embed_configured": embed_configured,
+            "chat_base_url": chat_base_url,
+            "embed_base_url": embed_base_url,
+            "embed_cache_hits": embedding_cache.hits,
+            "embed_cache_misses": embedding_cache.misses,
+            "embed_cache_size": len(embedding_cache),
             "anthropic_configured": _is_valid_api_key(cfg.anthropic_api_key),
             "gemini_configured": _is_valid_api_key(cfg.gemini_api_key),
         }
 
     @application.post("/v1/embeddings")
     async def embeddings(request: Request) -> Response:
-        if not _is_valid_api_key(cfg.openai_api_key):
+        embed_base_url, embed_api_key = _resolve_embed_endpoint(cfg)
+        if not _is_openai_endpoint_configured(
+            embed_base_url,
+            embed_api_key,
+            allow_keyless_local=cfg.allow_keyless_local_openai,
+        ):
             raise HTTPException(
                 status_code=500,
                 detail=(
@@ -1217,11 +1344,8 @@ def create_app(
         forward_body["model"] = cfg.openai_embed_model
         forward_body["dimensions"] = cfg.embed_dimensions
 
-        url = f"{cfg.openai_base_url.rstrip('/')}/embeddings"
-        headers = {
-            "Authorization": f"Bearer {cfg.openai_api_key}",
-            "Content-Type": "application/json",
-        }
+        url = f"{embed_base_url.rstrip('/')}/embeddings"
+        headers = _build_openai_headers(embed_api_key)
         resp = await _get_client(request).post(url, json=forward_body, headers=headers)
         return Response(
             content=resp.content,
@@ -1292,6 +1416,9 @@ def create_app(
             raise HTTPException(status_code=400, detail="Request body must be a JSON object.")
 
         model = str(payload.get("model") or "")
+        if model.strip().lower() in {"fast", "gateway/fast"} and cfg.gateway_fast_model.strip():
+            model = cfg.gateway_fast_model.strip()
+            payload = {**payload, "model": model}
         client = _get_client(request)
 
         if _is_claude_model(model):
@@ -1447,7 +1574,12 @@ def create_app(
             oai_resp = _gemini_to_openai_response(resp.json(), requested_model=model)
             return JSONResponse(oai_resp)
 
-        if not _is_valid_api_key(cfg.openai_api_key):
+        chat_base_url, chat_api_key = _resolve_chat_endpoint(cfg)
+        if not _is_openai_endpoint_configured(
+            chat_base_url,
+            chat_api_key,
+            allow_keyless_local=cfg.allow_keyless_local_openai,
+        ):
             raise HTTPException(
                 status_code=500,
                 detail=(
@@ -1455,12 +1587,11 @@ def create_app(
                     "in model-gateway."
                 ),
             )
-        url = f"{cfg.openai_base_url.rstrip('/')}/chat/completions"
-        headers = {
-            "Authorization": f"Bearer {cfg.openai_api_key}",
-            "Content-Type": "application/json",
-        }
+        url = f"{chat_base_url.rstrip('/')}/chat/completions"
+        headers = _build_openai_headers(chat_api_key)
         forward_body = dict(payload)
+        if model:
+            forward_body["model"] = model
 
         if forward_body.get("stream"):
             req = client.build_request("POST", url, json=forward_body, headers=headers)

@@ -1,6 +1,6 @@
 [project]
 name = "chartspec"
-version = "0.1.0"
+version = "0.2.0"
 description = "Certified Clinical Cohort & ICU Analytics Layer on NVIDIA Auto Ontology"
 readme = "README.md"
 requires-python = ">=3.12,<3.14"
@@ -15,6 +15,7 @@ dependencies = [
     "pyyaml>=6.0.2",
     "numpy>=2.1.0",
     "python-dotenv>=1.0.0",
+    "cryptography>=44.0.0",
 ]
 
 [project.scripts]

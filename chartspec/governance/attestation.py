@@ -26,6 +26,8 @@ import psycopg
 import sqlglot
 from sqlglot import exp
 
+from chartspec.governance.signing import verify_attestation_signature
+
 ATTESTATION_SCHEMA_VERSIONS = frozenset(
     {"chartspec-attestation-v1", "chartspec-attestation-v2"}
 )
@@ -367,8 +369,12 @@ def verify_attestation_receipt(
     db_url: str | None = None,
     provenance_receipt_path: Path | None = None,
     strict_ontology_sha: bool = False,
+    public_key_pem: str | None = None,
+    require_signature: bool = False,
 ) -> dict[str, Any]:
-    """Verify cryptographic hashes, PHI projection policy, ontology provenance, and live SQL."""
+    """Verify cryptographic hashes, PHI projection policy, ontology provenance, Ed25519 signature,
+    and optional live SQL re-execution.
+    """
     if isinstance(receipt_or_path, Path):
         receipt = json.loads(receipt_or_path.read_text(encoding="utf-8"))
     elif isinstance(receipt_or_path, str):
@@ -534,6 +540,18 @@ def verify_attestation_receipt(
             reexecution_valid = False
             errors.append(f"Live read-only Postgres re-execution failed: {exc}")
 
+    # Optional (or required) Ed25519 signature verification
+    signature_valid: bool | None = None
+    has_signature = "signature" in receipt and receipt.get("signature") is not None
+    if has_signature:
+        sig_ok, sig_msg = verify_attestation_signature(receipt, public_key_pem=public_key_pem)
+        signature_valid = sig_ok
+        if not sig_ok:
+            errors.append(sig_msg)
+    elif require_signature:
+        signature_valid = False
+        errors.append("Missing required Ed25519 signature on attestation receipt")
+
     valid = len(errors) == 0
     return {
         "valid": valid,
@@ -556,6 +574,7 @@ def verify_attestation_receipt(
             "result_sha256_valid": result_sha_valid,
             "ontology_sha256_valid": ontology_sha_valid,
             "reexecution_valid": reexecution_valid,
+            "signature_valid": signature_valid,
         },
         "errors": errors,
         "warnings": warnings,

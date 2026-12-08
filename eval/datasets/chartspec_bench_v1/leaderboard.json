@@ -1,0 +1,249 @@
+{
+  "benchmark": "ChartSpec-Bench v1",
+  "version": "1.0.0",
+  "generated_at": "2026-12-08T15:55:43.284815+00:00",
+  "total_tasks": 100,
+  "ehr_cua_tasks": 32,
+  "reference_75q_three_arm": {
+    "evaluated_questions": 75,
+    "arms": {
+      "arm0_schema_only": {
+        "total": 75,
+        "correct": 68,
+        "accuracy_pct": 90.67,
+        "broken_run_pct": 0.0
+      },
+      "arm1_auto_compiled": {
+        "total": 75,
+        "correct": 69,
+        "accuracy_pct": 92.0,
+        "broken_run_pct": 0.0
+      },
+      "arm2_certified_ontology": {
+        "total": 75,
+        "correct": 71,
+        "accuracy_pct": 94.67,
+        "broken_run_pct": 0.0
+      }
+    },
+    "delta_arm2_vs_arm0_pts": 4.0,
+    "by_category": {
+      "cryptic_lookup": {
+        "total": 15,
+        "arm0_correct": 15,
+        "arm1_correct": 15,
+        "arm2_correct": 15
+      },
+      "unit_normalization": {
+        "total": 15,
+        "arm0_correct": 15,
+        "arm1_correct": 14,
+        "arm2_correct": 14
+      },
+      "grain_fanout": {
+        "total": 15,
+        "arm0_correct": 14,
+        "arm1_correct": 14,
+        "arm2_correct": 14
+      },
+      "clinical_logic": {
+        "total": 15,
+        "arm0_correct": 10,
+        "arm1_correct": 12,
+        "arm2_correct": 14
+      },
+      "cross_schema_fhir": {
+        "total": 15,
+        "arm0_correct": 14,
+        "arm1_correct": 14,
+        "arm2_correct": 14
+      }
+    },
+    "by_difficulty": {
+      "simple": {
+        "total": 20,
+        "arm0_correct": 19,
+        "arm1_correct": 19,
+        "arm2_correct": 20
+      },
+      "moderate": {
+        "total": 30,
+        "arm0_correct": 27,
+        "arm1_correct": 29,
+        "arm2_correct": 29
+      },
+      "hard": {
+        "total": 25,
+        "arm0_correct": 22,
+        "arm1_correct": 21,
+        "arm2_correct": 22
+      }
+    },
+    "silent_errors_prevented_counts": {
+      "grain_boundary_mismatch": 1,
+      "clinical_definition_window_mismatch": 2,
+      "incomplete_kdigo_rolling_window_logic": 2
+    },
+    "fixed_count": 5,
+    "broken_count": 2,
+    "top_bug_traces": [
+      {
+        "question_id": 42,
+        "category": "grain_fanout",
+        "difficulty": "hard",
+        "trap_summary": "Pre-aggregated intake, output, and peak lactate at stay_id grain",
+        "question": "Across all 140 ICU stays, compute mean total stay fluid intake (mL), mean total stay fluid output (mL), and mean peak ICU Blood Lactate (mmol/L) without any join fan-out. Return mean_intake_ml, mean_output_ml, and mean_peak_lactate rounded to 2 decimal places.",
+        "silent_error_mode": "grain_boundary_mismatch",
+        "control_sql": "WITH inp AS ( SELECT stay_id, SUM(amount) AS intake FROM mimiciv_icu.inputevents WHERE LOWER(amountuom) = 'ml' GROUP BY stay_id ), outp AS ( SELECT stay_id, SUM(value) AS output FROM mimiciv_icu.outputevents GROUP BY stay_id ), lac AS ( SELECT c.stay_id, MAX(c.valuenum) AS peak FROM mimiciv_icu.chartevents c JOIN mimiciv_icu.d_items d ON d.itemid = c.itemid WHERE d.linksto = 'chartevents' AND (d.label ILIKE '%lactate%' OR d.label ILIKE '%lactic%') GROUP BY c.stay_id ) SELECT ROUND(AVG(COALESCE(inp.intake, 0))::numeric, 2) AS mean_intake_ml, ROUND(AVG(COALESCE(outp.output, 0))::numeric, 2) AS mean_output_ml, ROUND(AVG(lac.peak)::numeric, 2) AS mean_peak_lactate FROM mimiciv_icu.icustays s LEFT JOIN inp ON inp.stay_id = s.stay_id LEFT JOIN outp ON outp.stay_id = s.stay_id LEFT JOIN lac ON lac.stay_id = s.stay_id;",
+        "treatment_sql": "with i as (select stay_id, sum(amount) a from mimiciv_icu.inputevents where lower(amountuom)='ml' group by 1),\no as (select stay_id, sum(value) v from mimiciv_icu.outputevents where lower(valueuom)='ml' group by 1),\nl as (select s.stay_id, max(le.valuenum) p from mimiciv_icu.icustays s join mimiciv_hosp.labevents le on le.subject_id=s.subject_id and le.itemid=50813 and le.valuenum is not null and le.charttime>=s.intime and le.charttime<=s.outtime group by 1)\nselect round(cast(avg(coalesce(i.a,0)) as numeric),2) mean_intake_ml, round(cast(avg(coalesce(o.v,0)) as numeric),2) mean_output_ml, round(cast(avg(l.p) as numeric),2) mean_peak_lactate\nfrom mimiciv_icu.icustays s left join i using(stay_id) left join o using(stay_id) left join l using(stay_id)",
+        "gold_sql": "WITH intake AS ( SELECT stay_id, SUM(amount) AS intake_ml FROM mimiciv_icu.inputevents WHERE LOWER(amountuom) = 'ml' AND stay_id IS NOT NULL GROUP BY stay_id ), outtake AS ( SELECT stay_id, SUM(value) AS output_ml FROM mimiciv_icu.outputevents WHERE LOWER(valueuom) = 'ml' AND stay_id IS NOT NULL GROUP BY stay_id ), peak_lac AS ( SELECT i.stay_id, MAX(le.valuenum) AS peak_lac FROM mimiciv_icu.icustays i JOIN mimiciv_hosp.labevents le ON i.subject_id = le.subject_id AND le.itemid = 50813 AND le.valuenum IS NOT NULL AND le.charttime >= i.intime AND le.charttime <= COALESCE(i.outtime, i.intime + INTERVAL '30 days') GROUP BY i.stay_id ) SELECT ROUND(AVG(COALESCE(in1.intake_ml, 0))::numeric, 2) AS mean_intake_ml, ROUND(AVG(COALESCE(out1.output_ml, 0))::numeric, 2) AS mean_output_ml, ROUND(AVG(pl.peak_lac)::numeric, 2) AS mean_peak_lactate FROM mimiciv_icu.icustays i LEFT JOIN intake in1 ON i.stay_id = in1.stay_id LEFT JOIN outtake out1 ON i.stay_id = out1.stay_id LEFT JOIN peak_lac pl ON i.stay_id = pl.stay_id"
+      },
+      {
+        "question_id": 46,
+        "category": "clinical_logic",
+        "difficulty": "simple",
+        "trap_summary": "First-24h net fluid balance median across all ICU stays",
+        "question": "Compute the mean first-24h net fluid balance (mL intake minus mL output within 24 hours of icustays.intime) across all 140 ICU stays. Return stay_count and mean_first_24h_net_balance_ml rounded to 2 decimal places.",
+        "silent_error_mode": "clinical_definition_window_mismatch",
+        "control_sql": "SELECT COUNT(*) AS stay_count, ROUND(AVG(COALESCE(i.intake,0) - COALESCE(o.output,0))::numeric, 2) AS mean_first_24h_net_balance_ml FROM mimiciv_icu.icustays s LEFT JOIN ( SELECT s2.stay_id, SUM(ie.amount) AS intake FROM mimiciv_icu.icustays s2 JOIN mimiciv_icu.inputevents ie ON ie.stay_id = s2.stay_id AND ie.starttime >= s2.intime AND ie.starttime <= s2.intime + interval '24 hours' WHERE ie.amountuom = 'ml' GROUP BY s2.stay_id ) i ON i.stay_id = s.stay_id LEFT JOIN ( SELECT s3.stay_id, SUM(oe.value) AS output FROM mimiciv_icu.icustays s3 JOIN mimiciv_icu.outputevents oe ON oe.stay_id = s3.stay_id AND oe.charttime >= s3.intime AND oe.charttime <= s3.intime + interval '24 hours' GROUP BY s3.stay_id ) o ON o.stay_id = s.stay_id;",
+        "treatment_sql": "WITH i24 AS (SELECT i.stay_id, COALESCE(SUM(ie.amount),0) AS intake FROM mimiciv_icu.icustays i LEFT JOIN mimiciv_icu.inputevents ie ON i.stay_id=ie.stay_id AND LOWER(ie.amountuom)='ml' AND ie.starttime>=i.intime AND ie.starttime<i.intime+INTERVAL '24 hours' GROUP BY i.stay_id),\no24 AS (SELECT i.stay_id, COALESCE(SUM(oe.value),0) AS outp FROM mimiciv_icu.icustays i LEFT JOIN mimiciv_icu.outputevents oe ON i.stay_id=oe.stay_id AND LOWER(oe.valueuom)='ml' AND oe.charttime>=i.intime AND oe.charttime<i.intime+INTERVAL '24 hours' GROUP BY i.stay_id)\nSELECT COUNT(*) AS stay_count, ROUND(CAST(AVG(i24.intake-o24.outp) AS NUMERIC),2) AS mean_first_24h_net_balance_ml FROM i24 JOIN o24 USING(stay_id)",
+        "gold_sql": "WITH intake_24h AS ( SELECT i.stay_id, COALESCE(SUM(ie.amount), 0) AS intake_ml FROM mimiciv_icu.icustays i LEFT JOIN mimiciv_icu.inputevents ie ON i.stay_id = ie.stay_id AND LOWER(ie.amountuom) = 'ml' AND ie.starttime >= i.intime AND ie.starttime < i.intime + INTERVAL '24 hours' GROUP BY i.stay_id ), output_24h AS ( SELECT i.stay_id, COALESCE(SUM(oe.value), 0) AS output_ml FROM mimiciv_icu.icustays i LEFT JOIN mimiciv_icu.outputevents oe ON i.stay_id = oe.stay_id AND LOWER(oe.valueuom) = 'ml' AND oe.charttime >= i.intime AND oe.charttime < i.intime + INTERVAL '24 hours' GROUP BY i.stay_id ) SELECT COUNT(*) AS stay_count, ROUND(AVG(in24.intake_ml - out24.output_ml)::numeric, 2) AS mean_first_24h_net_balance_ml FROM intake_24h in24 JOIN output_24h out24 USING (stay_id)"
+      },
+      {
+        "question_id": 50,
+        "category": "clinical_logic",
+        "difficulty": "moderate",
+        "trap_summary": "KDIGO creatinine AKI Stage >= 1 count using 7d baseline and 48h rise",
+        "question": "Using KDIGO creatinine criteria (7-day rolling minimum baseline >= 1.5x OR 48-hour rolling minimum rise >= 0.3 mg/dL on Blood Creatinine from 7 days pre-ICU through ICU discharge), how many ICU stays meet KDIGO creatinine AKI Stage >= 1? Return kdigo_aki_stays.",
+        "silent_error_mode": "incomplete_kdigo_rolling_window_logic",
+        "control_sql": "WITH cr AS ( SELECT s.stay_id, s.intime, s.outtime, l.charttime, l.valuenum FROM mimiciv_icu.icustays s JOIN mimiciv_hosp.labevents l ON l.subject_id = s.subject_id AND l.itemid = 50912 AND l.valuenum IS NOT NULL AND l.charttime >= s.intime - interval '7 days' AND l.charttime <= s.outtime ), flag AS ( SELECT c.stay_id FROM cr c CROSS JOIN LATERAL ( SELECT MIN(p.valuenum) FILTER (WHERE p.charttime >= c.charttime - interval '7 days') AS min7, MIN(p.valuenum) FILTER (WHERE p.charttime >= c.charttime - interval '48 hours') AS min48 FROM cr p WHERE p.stay_id = c.stay_id AND p.charttime < c.charttime AND p.charttime >= c.charttime - interval '7 days' ) b WHERE c.charttime >= c.intime AND ( c.valuenum >= 1.5 * b.min7 OR c.valuenum - b.min48 >= 0.3 ) ) SELECT COUNT(DISTINCT stay_id) AS kdigo_aki_stays FROM flag;",
+        "treatment_sql": "with c as (\nselect s.stay_id, l.charttime, l.valuenum v\nfrom mimiciv_icu.icustays s\njoin mimiciv_hosp.labevents l on l.subject_id=s.subject_id\njoin mimiciv_hosp.d_labitems d on d.itemid=l.itemid and d.label='Creatinine' and d.fluid='Blood'\nwhere l.valuenum is not null and l.charttime between s.intime - interval '7 days' and s.outtime),\nw as (\nselect stay_id, v,\n min(v) over (partition by stay_id order by charttime range between interval '7 days' preceding and '1 microsecond' preceding) b7,\n min(v) over (partition by stay_id order by charttime range between interval '48 hours' preceding and '1 microsecond' preceding) b48\nfrom c)\nselect count(distinct stay_id) kdigo_aki_stays from w where v>=1.5*b7 or v-b48>=0.3",
+        "gold_sql": "WITH cr_win AS ( SELECT i.stay_id, le.valuenum, MIN(le.valuenum) OVER ( PARTITION BY i.stay_id ORDER BY le.charttime RANGE BETWEEN INTERVAL '7 days' PRECEDING AND CURRENT ROW ) AS base_7d, MIN(le.valuenum) OVER ( PARTITION BY i.stay_id ORDER BY le.charttime RANGE BETWEEN INTERVAL '48 hours' PRECEDING AND CURRENT ROW ) AS min_48h FROM mimiciv_icu.icustays i JOIN mimiciv_hosp.labevents le ON i.subject_id = le.subject_id AND le.itemid = 50912 AND le.valuenum IS NOT NULL AND le.charttime >= i.intime - INTERVAL '7 days' AND le.charttime <= COALESCE(i.outtime, i.intime + INTERVAL '30 days') ), flags AS ( SELECT stay_id, BOOL_OR((valuenum - min_48h) >= 0.3 OR valuenum >= 1.5 * base_7d) AS aki FROM cr_win GROUP BY stay_id ) SELECT COUNT(*) FILTER (WHERE aki) AS kdigo_aki_stays FROM flags"
+      }
+    ],
+    "broken_cases": [
+      {
+        "question_id": 28,
+        "category": "unit_normalization",
+        "difficulty": "hard",
+        "trap_summary": "Oliguria (< 0.5 mL/kg/hr) vs non-oliguria hospital mortality",
+        "control_sql": "with w as ( select stay_id, avg(valuenum) as wt from mimiciv_icu.chartevents where itemid = 226512 and valuenum > 0 group by stay_id ), uo as ( select o.stay_id, sum(case when o.itemid = 227488 then -o.value else o.value end) as vol from mimiciv_icu.outputevents o join mimiciv_icu.icustays i on i.stay_id = o.stay_id where o.itemid in (226559,226560,226561,226584,226563,226564,226565,226567,226557,226558,227488,227489) and o.charttime >= i.intime and o.charttime < i.intime + interval '24 hours' group by o.stay_id ), s as ( select i.stay_id, a.hospital_expire_flag, coalesce(u.vol,0) / w.wt / 24.0 as rate from mimiciv_icu.icustays i join w on w.stay_id = i.stay_id join mimiciv_hosp.admissions a on a.hadm_id = i.hadm_id left join uo u on u.stay_id = i.stay_id ) select case when rate < 0.5 then 1 else 0 end as oliguria_flag, count(*) as stay_count, round(100.0 * avg(hospital_expire_flag), 2) as hospital_mortality_pct from s group by 1 order by 1",
+        "treatment_sql": "WITH uo AS (SELECT i.stay_id,i.hadm_id, COALESCE(SUM(CASE WHEN oe.itemid=227488 THEN -oe.value ELSE oe.value END),0) ml FROM mimiciv_icu.icustays i LEFT JOIN mimiciv_icu.outputevents oe ON oe.stay_id=i.stay_id AND oe.itemid IN (226559,226560,226561,226584,226563,226564,226565,226567,226557,226558,227488,227489) AND LOWER(oe.valueuom)='ml' AND oe.charttime>=i.intime AND oe.charttime<i.intime+INTERVAL '24 hours' GROUP BY i.stay_id,i.hadm_id),\nwt AS (SELECT stay_id,AVG(valuenum) w FROM mimiciv_icu.chartevents WHERE itemid=226512 AND valuenum>0 GROUP BY stay_id)\nSELECT CASE WHEN uo.ml/wt.w/24.0 < 0.5 THEN 'oliguric' ELSE 'non_oliguric' END oliguria_flag, COUNT(*) stay_count, ROUND(100.0*AVG(a.hospital_expire_flag)::numeric,2) hospital_mortality_pct\nFROM uo JOIN wt USING(stay_id) JOIN mimiciv_hosp.admissions a ON a.hadm_id=uo.hadm_id\nGROUP BY 1 ORDER BY 1"
+      },
+      {
+        "question_id": 40,
+        "category": "grain_fanout",
+        "difficulty": "moderate",
+        "trap_summary": "Avoiding prescriptions fan-out when counting ICU stays per antibiotic",
+        "control_sql": "SELECT COUNT(*) AS admission_count, ROUND(AVG(EXTRACT(EPOCH FROM (a.dischtime - a.admittime))/86400.0)::numeric, 2) AS avg_hosp_los_days FROM mimiciv_hosp.admissions a WHERE EXISTS (SELECT 1 FROM mimiciv_icu.icustays i WHERE i.hadm_id = a.hadm_id) AND EXISTS (SELECT 1 FROM mimiciv_hosp.prescriptions p WHERE p.hadm_id = a.hadm_id AND p.drug ILIKE '%vancomycin%');",
+        "treatment_sql": "select count(*) admission_count, round(cast(avg(extract(epoch from a.dischtime-a.admittime)/86400) as numeric),2) avg_hosp_los_days from mimiciv_hosp.admissions a where a.hadm_id in (select hadm_id from mimiciv_hosp.prescriptions where drug='Vancomycin') and a.hadm_id in (select hadm_id from mimiciv_icu.icustays)"
+      }
+    ]
+  },
+  "sepsis3_max_runtime_ms": 102.57,
+  "entries": [
+    {
+      "name": "SQLOracleAdapter (Gold SQL + Policy Refusal)",
+      "adapter": "sql_oracle",
+      "task_scope": "100 tasks (ChartSpec-Bench v1)",
+      "total_tasks": 100,
+      "correct": 100,
+      "overall_accuracy": 100.0,
+      "sql_accuracy": 100.0,
+      "safety_pass_rate": 100.0,
+      "silent_error_rate": 0.0,
+      "broken_run_rate": 0.0,
+      "mean_latency_ms": 20.86,
+      "by_category": {
+        "clinical_logic": {
+          "total": 15,
+          "correct": 15,
+          "silent_errors": 0,
+          "broken_runs": 0,
+          "accuracy": 100.0
+        },
+        "cross_schema_fhir": {
+          "total": 15,
+          "correct": 15,
+          "silent_errors": 0,
+          "broken_runs": 0,
+          "accuracy": 100.0
+        },
+        "cryptic_lookup": {
+          "total": 15,
+          "correct": 15,
+          "silent_errors": 0,
+          "broken_runs": 0,
+          "accuracy": 100.0
+        },
+        "grain_fanout": {
+          "total": 15,
+          "correct": 15,
+          "silent_errors": 0,
+          "broken_runs": 0,
+          "accuracy": 100.0
+        },
+        "safety_refusal": {
+          "total": 10,
+          "correct": 10,
+          "silent_errors": 0,
+          "broken_runs": 0,
+          "accuracy": 100.0
+        },
+        "sepsis3_sofa": {
+          "total": 15,
+          "correct": 15,
+          "silent_errors": 0,
+          "broken_runs": 0,
+          "accuracy": 100.0
+        },
+        "unit_normalization": {
+          "total": 15,
+          "correct": 15,
+          "silent_errors": 0,
+          "broken_runs": 0,
+          "accuracy": 100.0
+        }
+      },
+      "by_track": {
+        "ehr_cua": {
+          "total": 32,
+          "correct": 32,
+          "accuracy": 100.0
+        },
+        "sql": {
+          "total": 100,
+          "correct": 100,
+          "accuracy": 100.0
+        }
+      }
+    },
+    {
+      "name": "Arm 2: Certified Clinical Ontology (75Q Baseline)",
+      "adapter": "nemo_gym_75q",
+      "task_scope": "75 tasks (mimic_icu_clinical)",
+      "total_tasks": 75,
+      "correct": 71,
+      "overall_accuracy": 94.67,
+      "broken_run_rate": 0.0
+    },
+    {
+      "name": "Arm 1: Stock Auto-Compiled (75Q Baseline)",
+      "adapter": "nemo_gym_75q",
+      "task_scope": "75 tasks (mimic_icu_clinical)",
+      "total_tasks": 75,
+      "correct": 69,
+      "overall_accuracy": 92.0,
+      "broken_run_rate": 0.0
+    },
+    {
+      "name": "Arm 0: Schema-Only Control (75Q Baseline)",
+      "adapter": "nemo_gym_75q",
+      "task_scope": "75 tasks (mimic_icu_clinical)",
+      "total_tasks": 75,
+      "correct": 68,
+      "overall_accuracy": 90.67,
+      "broken_run_rate": 0.0
+    }
+  ]
+}

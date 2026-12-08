@@ -43,6 +43,13 @@ def test_health_reports_dimensions_and_providers():
         "embed_dimensions": 2048,
         "anthropic_reasoning_effort": "medium",
         "openai_configured": True,
+        "openai_chat_configured": True,
+        "openai_embed_configured": True,
+        "chat_base_url": "https://openai.mock/v1",
+        "embed_base_url": "https://openai.mock/v1",
+        "embed_cache_hits": 0,
+        "embed_cache_misses": 0,
+        "embed_cache_size": 0,
         "anthropic_configured": False,
         "gemini_configured": False,
     }
@@ -815,3 +822,191 @@ def test_chat_completions_gemini_true_incremental_sse_stream_and_tool_calls():
     assert chunks[-1]["choices"][0]["finish_reason"] == "tool_calls"
     assert chunks[-1]["usage"]["prompt_tokens"] == 150
     assert chunks[-1]["usage"]["prompt_tokens_details"]["cached_tokens"] == 100
+
+
+def test_split_chat_and_embed_routing_with_fallback():
+    captured_requests: list[tuple[str, str | None, dict]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode())
+        captured_requests.append((str(request.url), request.headers.get("authorization"), body))
+        if str(request.url).endswith("/embeddings"):
+            return httpx.Response(
+                200,
+                json={"data": [{"index": 0, "embedding": [0.25, 0.75]}]},
+            )
+        return httpx.Response(
+            200,
+            json={
+                "id": "chatcmpl-split",
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": "OK"}}],
+            },
+        )
+
+    app = create_app(
+        settings=_make_settings(
+            openai_api_key="sk-fallback-key",
+            openai_base_url="https://fallback.mock/v1",
+            openai_chat_base_url="https://openrouter.mock/api/v1",
+            openai_chat_api_key="sk-or-chat-key",
+            openai_embed_base_url="",
+            openai_embed_api_key="",
+            embed_dimensions=2,
+            gateway_fast_model="llama-3.3-70b-versatile",
+        ),
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+    )
+    with TestClient(app) as client:
+        health = client.get("/health").json()
+        assert health["openai_chat_configured"] is True
+        assert health["openai_embed_configured"] is True
+        assert health["chat_base_url"] == "https://openrouter.mock/api/v1"
+        assert health["embed_base_url"] == "https://fallback.mock/v1"
+
+        chat_resp = client.post(
+            "/v1/chat/completions",
+            json={"model": "fast", "messages": [{"role": "user", "content": "hi"}]},
+        )
+        embed_resp = client.post("/v1/embeddings", json={"input": "sepsis"})
+
+    assert chat_resp.status_code == 200
+    assert embed_resp.status_code == 200
+    assert captured_requests[0][0] == "https://openrouter.mock/api/v1/chat/completions"
+    assert captured_requests[0][1] == "Bearer sk-or-chat-key"
+    assert captured_requests[0][2]["model"] == "llama-3.3-70b-versatile"
+    assert captured_requests[1][0] == "https://fallback.mock/v1/embeddings"
+    assert captured_requests[1][1] == "Bearer sk-fallback-key"
+
+
+def test_keyless_local_openai_hosts_omit_auth_header_and_respect_flag():
+    for host in ("localhost", "127.0.0.1", "[::1]", "host.docker.internal", "ollama", "vllm"):
+        captured_headers: list[dict[str, str]] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            captured_headers.append(dict(request.headers))
+            if str(request.url).endswith("/embeddings"):
+                return httpx.Response(
+                    200,
+                    json={"data": [{"index": 0, "embedding": [0.5, 0.5]}]},
+                )
+            return httpx.Response(
+                200,
+                json={"choices": [{"index": 0, "message": {"role": "assistant", "content": "hi"}}]},
+            )
+
+        app = create_app(
+            settings=_make_settings(
+                openai_api_key="sk-proj-your-openai-key-here",
+                openai_chat_base_url=f"http://{host}:11434/v1",
+                openai_chat_api_key="",
+                openai_embed_base_url=f"http://{host}:11434/v1",
+                openai_embed_api_key="",
+                allow_keyless_local_openai=True,
+                embed_dimensions=2,
+            ),
+            http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        )
+        with TestClient(app) as client:
+            health = client.get("/health").json()
+            assert health["openai_configured"] is True
+            assert health["openai_chat_configured"] is True
+            assert health["openai_embed_configured"] is True
+
+            c_resp = client.post(
+                "/v1/chat/completions",
+                json={"model": "qwen2.5:32b", "messages": [{"role": "user", "content": "hi"}]},
+            )
+            e_resp = client.post("/v1/embeddings", json={"input": "lactate"})
+
+        assert c_resp.status_code == 200
+        assert e_resp.status_code == 200
+        assert len(captured_headers) == 2
+        assert all("authorization" not in h for h in captured_headers)
+
+    # Disabling allow_keyless_local_openai blocks keyless localhost; remote always fails
+    noop_transport = httpx.MockTransport(lambda req: httpx.Response(200))
+    strict_local_app = create_app(
+        settings=_make_settings(
+            openai_api_key="",
+            openai_base_url="http://localhost:11434/v1",
+            allow_keyless_local_openai=False,
+        ),
+        http_client=httpx.AsyncClient(transport=noop_transport),
+    )
+    remote_keyless_app = create_app(
+        settings=_make_settings(
+            openai_api_key="",
+            openai_base_url="https://api.groq.com/openai/v1",
+            allow_keyless_local_openai=True,
+        ),
+        http_client=httpx.AsyncClient(transport=noop_transport),
+    )
+    with TestClient(strict_local_app) as c1, TestClient(remote_keyless_app) as c2:
+        assert c1.get("/health").json()["openai_configured"] is False
+        assert c1.post(
+            "/v1/chat/completions",
+            json={"model": "llama3", "messages": [{"role": "user", "content": "hi"}]},
+        ).status_code == 500
+        assert c2.get("/health").json()["openai_configured"] is False
+        assert c2.post(
+            "/v1/embeddings",
+            json={"input": "sofa"},
+        ).status_code == 500
+
+
+def test_embedding_cache_persists_to_jsonl_and_reloads_on_startup(tmp_path):
+    cache_file = tmp_path / "nested" / "embed_cache.jsonl"
+    upstream_calls: list[list[str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        inp = json.loads(request.content.decode())["input"]
+        upstream_calls.append(list(inp))
+        return httpx.Response(
+            200,
+            json={
+                "data": [
+                    {"index": i, "embedding": [float(i + 1), 0.5]}
+                    for i in range(len(inp))
+                ]
+            },
+        )
+
+    app_1 = create_app(
+        settings=_make_settings(embed_dimensions=2, embed_cache_path=str(cache_file)),
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+    )
+    with TestClient(app_1) as client_1:
+        r1 = client_1.post("/v1/embeddings", json={"input": ["sepsis", "lactate"]})
+        assert r1.status_code == 200
+        h1 = client_1.get("/health").json()
+        assert h1["embed_cache_misses"] == 2
+        assert h1["embed_cache_hits"] == 0
+        assert h1["embed_cache_size"] == 2
+
+    assert cache_file.exists()
+    lines = cache_file.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 2
+
+    # Simulate partial corrupt line at end of file; startup must ignore safely
+    with cache_file.open("a", encoding="utf-8") as fh:
+        fh.write("{corrupt-json\n")
+
+    app_2 = create_app(
+        settings=_make_settings(embed_dimensions=2, embed_cache_path=str(cache_file)),
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+    )
+    with TestClient(app_2) as client_2:
+        h2_before = client_2.get("/health").json()
+        assert h2_before["embed_cache_size"] == 2
+        assert h2_before["embed_cache_hits"] == 0
+        assert h2_before["embed_cache_misses"] == 0
+
+        r2 = client_2.post("/v1/embeddings", json={"input": ["sepsis", "lactate"]})
+        assert r2.status_code == 200
+        assert r2.json()["data"][0]["embedding"] == [1.0, 0.5]
+        assert r2.json()["data"][1]["embedding"] == [2.0, 0.5]
+
+        h2_after = client_2.get("/health").json()
+        assert h2_after["embed_cache_hits"] == 2
+        assert h2_after["embed_cache_misses"] == 0
+        assert len(upstream_calls) == 1

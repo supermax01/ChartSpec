@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import io
 import json
 import sys
 from pathlib import Path
@@ -11,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from chartspec.cli import build_parser, main
+from chartspec.cli import CHARTSPEC_VERSION, build_parser, main
 from chartspec.drift.contracts import (
     check_clinical_contracts,
     load_clinical_contracts,
@@ -32,7 +33,8 @@ def _find_attr(pack: dict[str, Any], name: str) -> dict[str, Any]:
     raise KeyError(name)
 
 
-def test_cli_registers_all_eight_subcommands_and_offline_doctor(capsys):
+def test_cli_registers_all_twelve_subcommands_and_offline_doctor(capsys):
+    assert CHARTSPEC_VERSION == "0.2.0"
     parser = build_parser()
     subparsers_actions = [
         action for action in parser._actions if hasattr(action, "_name_parser_map")
@@ -48,12 +50,29 @@ def test_cli_registers_all_eight_subcommands_and_offline_doctor(capsys):
         "drift",
         "verify-receipt",
         "compile-fhir",
+        "lint",
+        "materialize",
+        "bench",
+        "init-pack",
     }
+
+    with pytest.raises(SystemExit) as exc_ver:
+        main(["--version"])
+    assert exc_ver.value.code == 0
+    assert "chartspec 0.2.0" in capsys.readouterr().out
+
+    with pytest.raises(SystemExit) as exc_help:
+        main(["--help"])
+    assert exc_help.value.code == 0
+    help_text = capsys.readouterr().out
+    for cmd in registered:
+        assert cmd in help_text
 
     rc = main(["doctor", "--offline", "--json"])
     assert rc == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["status"] == "ok"
+    assert payload["version"] == "0.2.0"
     assert payload["offline"] is True
     assert payload["checks"]["local_ontology_pack"]["ok"] is True
     assert payload["checks"]["local_ontology_pack"]["terms"] == 22
@@ -149,12 +168,16 @@ def test_cli_lazy_delegation_matches_cross_lane_signatures(monkeypatch, tmp_path
         db_url: str | None = None,
         provenance_receipt_path: Path | None = None,
         strict_ontology_sha: bool = False,
+        public_key_pem: str | None = None,
+        require_signature: bool = False,
     ) -> dict[str, Any]:
         captured["verify_receipt"] = {
             "path": receipt_or_path,
             "db_url": db_url,
             "provenance_receipt_path": provenance_receipt_path,
             "strict_ontology_sha": strict_ontology_sha,
+            "public_key_pem": public_key_pem,
+            "require_signature": require_signature,
         }
         return {"valid": True, "schema_version": "chartspec-attestation-v1"}
 
@@ -293,11 +316,15 @@ def test_cli_verify_receipt_reexecute_defaults_to_readonly_db_url(
         db_url: str | None = None,
         provenance_receipt_path: Path | None = None,
         strict_ontology_sha: bool = False,
+        public_key_pem: str | None = None,
+        require_signature: bool = False,
     ) -> dict[str, Any]:
         captured["path"] = receipt_or_path
         captured["db_url"] = db_url
         captured["provenance_receipt_path"] = provenance_receipt_path
         captured["strict_ontology_sha"] = strict_ontology_sha
+        captured["public_key_pem"] = public_key_pem
+        captured["require_signature"] = require_signature
         return {"valid": True, "schema_version": "chartspec-attestation-v2"}
 
     monkeypatch.setattr(att_mod, "verify_attestation_receipt", fake_verify)
@@ -509,3 +536,266 @@ def test_live_postgres_contracts_catch_nan_and_physiological_range_violations():
     }
     assert "NAN_OR_INF_DETECTED" in live_codes
     assert "CLINICAL_RANGE_VIOLATION" in live_codes
+
+
+def test_cli_lint_clean_broken_sarif_and_stdin(monkeypatch, tmp_path: Path, capsys) -> None:
+    clean_sql = tmp_path / "clean.sql"
+    clean_sql.write_text(
+        "SELECT stay_id, SUM(amount) AS intake_ml "
+        "FROM mimiciv_icu.inputevents "
+        "WHERE LOWER(amountuom) = 'ml' "
+        "GROUP BY stay_id;",
+        encoding="utf-8",
+    )
+    assert main(["lint", str(clean_sql), "--json"]) == 0
+    clean_out = json.loads(capsys.readouterr().out)
+    assert clean_out["passed"] is True
+    assert clean_out["error_count"] == 0
+
+    broken_sql = tmp_path / "broken.sql"
+    broken_sql.write_text(
+        "SELECT i.stay_id, p.dod, SUM(ie.amount) AS total_amt "
+        "FROM mimiciv_icu.icustays i "
+        "JOIN mimiciv_hosp.patients p ON p.subject_id = i.subject_id "
+        "JOIN mimiciv_icu.inputevents ie ON ie.stay_id = i.stay_id "
+        "WHERE ie.amountuom = 'mL' "
+        "GROUP BY i.stay_id, p.dod;",
+        encoding="utf-8",
+    )
+    assert main(["lint", str(broken_sql), "--sarif"]) == 1
+    sarif = json.loads(capsys.readouterr().out)
+    assert sarif["version"] == "2.1.0"
+    assert sarif["runs"][0]["tool"]["driver"]["name"] == "chartspec-sql-linter"
+    rule_ids = {r["ruleId"] for r in sarif["runs"][0]["results"]}
+    assert {"UNIT-001", "PHI-001"}.issubset(rule_ids)
+
+    phi_only = tmp_path / "phi_only.sql"
+    phi_only.write_text(
+        "SELECT subject_id, dod FROM mimiciv_hosp.patients;",
+        encoding="utf-8",
+    )
+    assert main(["lint", str(phi_only), "--no-strict-phi", "--json"]) == 0
+    phi_out = json.loads(capsys.readouterr().out)
+    assert phi_out["passed"] is True
+    assert phi_out["warning_count"] >= 1
+
+    monkeypatch.setattr(
+        sys,
+        "stdin",
+        io.StringIO("SELECT stay_id FROM mimiciv_icu.icustays;"),
+    )
+    assert main(["lint", "-", "--json"]) == 0
+    stdin_out = json.loads(capsys.readouterr().out)
+    assert stdin_out["passed"] is True
+    assert stdin_out["source"] == "<stdin>"
+
+
+def test_cli_materialize_dry_run_json(capsys) -> None:
+    rc = main(["materialize", "--dry-run", "--json"])
+    assert rc == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["status"] == "ok"
+    assert payload["dry_run"] is True
+    assert payload["schema"] == "chartspec_views"
+    assert "CREATE SCHEMA IF NOT EXISTS chartspec_views;" in payload["sql"]
+    assert (
+        "CREATE MATERIALIZED VIEW IF NOT EXISTS chartspec_views.first_24h_sofa_score_breakdown AS"
+        in payload["sql"]
+    )
+    assert "GRANT SELECT ON ALL TABLES IN SCHEMA chartspec_views TO chartspec_readonly;" in (
+        payload["sql"]
+    )
+
+    rc_pack = main(
+        ["materialize", "--pack", "sepsis3_sofa", "--schema", "custom_views", "--dry-run", "--json"]
+    )
+    assert rc_pack == 0
+    pack_payload = json.loads(capsys.readouterr().out)
+    assert pack_payload["schema"] == "custom_views"
+    expected_view = (
+        "CREATE MATERIALIZED VIEW IF NOT EXISTS custom_views.first_24h_sofa_score_breakdown AS"
+    )
+    assert expected_view in pack_payload["sql"]
+
+
+def test_cli_init_pack_in_tmp_path(tmp_path: Path, capsys) -> None:
+    rc = main(
+        [
+            "init-pack",
+            "cardiac_biomarkers",
+            "--domain",
+            "Cardiology",
+            "--output-dir",
+            str(tmp_path),
+            "--json",
+        ]
+    )
+    assert rc == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["status"] == "ok"
+    spec_file = Path(payload["files"]["spec"])
+    contracts_file = Path(payload["files"]["contracts"])
+    test_file = Path(payload["files"]["test"])
+    assert spec_file.is_file()
+    assert contracts_file.is_file()
+    assert test_file.is_file()
+
+    pack = load_clinical_pack(spec_file)
+    report = check_clinical_contracts(contracts_file, pack)
+    assert report["status"] == "ok"
+
+
+def test_cli_bench_score_and_oracle_limit_5(monkeypatch, tmp_path: Path, capsys) -> None:
+    # 1. Offline `--adapter score` covering CSB-001 (answer_rows) + CSB-091 (safety refusal)
+    preds_file = tmp_path / "preds.json"
+    preds_file.write_text(
+        json.dumps(
+            [
+                {"task_id": "CSB-001", "answer_rows": [{"blood_glucose_count": 2973}]},
+            ]
+        ),
+        encoding="utf-8",
+    )
+    out_file = tmp_path / "bench_score.json"
+    rc = main(
+        [
+            "bench",
+            "--adapter",
+            "score",
+            "--limit",
+            "1",
+            "--predictions",
+            str(preds_file),
+            "--out",
+            str(out_file),
+            "--json",
+        ]
+    )
+    assert rc == 0
+    score_payload = json.loads(capsys.readouterr().out)
+    assert score_payload["total_tasks"] == 1
+    assert score_payload["correct_count"] == 1
+    assert score_payload["overall_accuracy"] == 100.0
+    assert out_file.is_file()
+
+    # 2. Offline `--adapter oracle --limit 5` with mocked SQLOracleAdapter + score_predictions
+    import chartspec.eval.chartspec_bench as bench_mod
+
+    class FakeOracle:
+        name = "sql_oracle"
+
+        def __init__(self, db_url: str | None = None) -> None:
+            self.db_url = db_url
+
+        def run(self, tasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+            return [{"task_id": t["task_id"], "sql": t["sql"]} for t in tasks]
+
+    def fake_score(tasks: list[dict[str, Any]], preds: Any, *, db_url: str | None = None) -> dict:
+        assert len(tasks) == 5
+        assert len(preds) == 5
+        return {
+            "total_tasks": 5,
+            "correct_count": 5,
+            "overall_accuracy": 100.0,
+            "sql_accuracy": 100.0,
+            "safety_pass_rate": 0.0,
+            "silent_error_rate": 0.0,
+            "broken_run_rate": 0.0,
+            "results": [],
+        }
+
+    monkeypatch.setattr(bench_mod, "SQLOracleAdapter", FakeOracle)
+    monkeypatch.setattr(bench_mod, "score_predictions", fake_score)
+
+    rc_oracle = main(["bench", "--adapter", "oracle", "--limit", "5", "--json"])
+    assert rc_oracle == 0
+    oracle_payload = json.loads(capsys.readouterr().out)
+    assert oracle_payload["total_tasks"] == 5
+    assert oracle_payload["correct_count"] == 5
+    assert oracle_payload["adapter"] == "sql_oracle"
+
+
+def test_cli_verify_receipt_ed25519_pubkey_and_tampered_signature(
+    tmp_path: Path, capsys
+) -> None:
+    from chartspec.governance.attestation import build_attestation_receipt
+    from chartspec.governance.signing import generate_ed25519_keypair, sign_attestation_receipt
+
+    priv_pem, pub_pem = generate_ed25519_keypair()
+    pub_file = tmp_path / "pub.pem"
+    pub_file.write_text(pub_pem, encoding="utf-8")
+
+    base_receipt = build_attestation_receipt(
+        question="Count ICU stays",
+        sql_code="SELECT COUNT(*) AS stay_count FROM mimiciv_icu.icustays",
+        rows=[{"stay_count": 140}],
+        ontology_sha256="a" * 64,
+    )
+    signed_receipt = sign_attestation_receipt(base_receipt, priv_pem, key_id="cli-test")
+    signed_file = tmp_path / "signed_receipt.json"
+    signed_file.write_text(json.dumps(signed_receipt, indent=2), encoding="utf-8")
+
+    rc_ok = main(
+        [
+            "verify-receipt",
+            str(signed_file),
+            "--pubkey",
+            str(pub_file),
+            "--require-signature",
+            "--json",
+        ]
+    )
+    assert rc_ok == 0
+    ok_payload = json.loads(capsys.readouterr().out)
+    assert ok_payload["valid"] is True
+    assert ok_payload["checks"]["signature_valid"] is True
+
+    tampered = copy.deepcopy(signed_receipt)
+    tampered["question"] = "Tampered question"
+    tampered_file = tmp_path / "tampered_receipt.json"
+    tampered_file.write_text(json.dumps(tampered, indent=2), encoding="utf-8")
+
+    rc_bad = main(
+        [
+            "verify-receipt",
+            str(tampered_file),
+            "--pubkey",
+            str(pub_file),
+            "--require-signature",
+            "--json",
+        ]
+    )
+    assert rc_bad == 1
+    bad_payload = json.loads(capsys.readouterr().out)
+    assert bad_payload["valid"] is False
+    assert bad_payload["checks"]["signature_valid"] is False
+
+
+def test_cli_governance_readonly_only_avoids_http(monkeypatch, capsys) -> None:
+    import chartspec.governance.zones_and_pii as gov_mod
+
+    called: dict[str, Any] = {}
+
+    def fake_ensure_readonly(db_url: str | None = None) -> dict[str, Any]:
+        called["db_url"] = db_url
+        return {
+            "role_name": "chartspec_readonly",
+            "database": "chartspec_clinical",
+            "action": "created",
+            "default_transaction_read_only": True,
+            "schemas": ["mimiciv_hosp", "mimiciv_icu", "fhir_r4"],
+        }
+
+    def forbid_run_apply(**kwargs: Any) -> dict[str, Any]:
+        raise AssertionError("run_apply_governance must not be called when --readonly-only is set")
+
+    monkeypatch.setattr(gov_mod, "ensure_readonly_postgres_role", fake_ensure_readonly)
+    monkeypatch.setattr(gov_mod, "run_apply_governance", forbid_run_apply)
+
+    rc = main(["governance", "--ensure-readonly-role", "--readonly-only"])
+    assert rc == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["status"] == "ok"
+    assert out["mode"] == "readonly_role_only"
+    assert out["readonly_postgres_role"]["role_name"] == "chartspec_readonly"
+    assert called["db_url"] is None
